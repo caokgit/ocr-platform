@@ -1,0 +1,2 @@
+# Packages the Ultralytics 8.4.142 image already holds (torch 2.11.0 on CUDA 12.8.1); resolved against, never emitted.
+torch==2.11.0

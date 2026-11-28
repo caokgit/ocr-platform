@@ -2,7 +2,7 @@
 
 Stage 7b of the [map](README.md): the AI team's training layer on the GPU box: Argo Workflows, Kueue and MLflow
 installed by Argo CD; the production weights registered as `@champion`; one command trains the detector from a
-dataset id, queues for GPU 1, registers a version and gates it; a person promotes
+dataset id, queues for the lab's card, registers a version and gates it; a person promotes
 ([spec](../specs/training-platform.md)). Last verified: 2026-11-15.
 
 ## Overview
@@ -83,7 +83,7 @@ box : ok=20   changed=1    unreachable=0    failed=0
 ```
 
 Check: `kubectl get applications -n argocd` lists `argo-workflows`, `kueue`, `mlflow`, `lab-ml`, `detector` `Synced`
-and `Healthy`; the reservation holds `/dev/nvidia0`, device minor 0, which is GPU 0
+and `Healthy`; the reservation holds `/dev/nvidia<gpu_reserve_minor>`: `/dev/nvidia0` (GPU 0) at the build, `/dev/nvidia1` (GPU 1) since 2026-11-25
 (`grep -E "Device Minor|GPU UUID" /proc/driver/nvidia/gpus/*/information` on the box).
 If you see MLflow `OOMKilled` or idling near 2 GiB: its GenAI job runner is on ([row](../known-failure-modes.md)).
 If you see the root Application's sync `Running` for many minutes: [row](../known-failure-modes.md).
@@ -192,7 +192,7 @@ copy 2026-09-24-4a208a33d4ca: 4080 files; train 1608 pages, validation 91 pages 
       8/200       1.6G     0.7531      0.372    0.01421         29        640: 100% 201/201 16.4it/s 12.3s
 ```
 
-Check: the pod got GPU 1 (`1366f1b8...`), never the reserved GPU 0; about 12 s an epoch.
+Check: the pod got the lab's card (GPU 1, `1366f1b8...`, at the build; GPU 0 since 2026-11-25), never the reserved one; about 12 s an epoch.
 If you see `Permission denied: '/ultralytics/weights'`: Ultralytics' folders are not set to `/work` before training
 (`train.py` sets them, and `WEIGHTS_DIR`, which its AMP check reads; [row](../known-failure-modes.md)).
 If you see the old error after a fix: the detector app has not synced the commit yet; check the ConfigMap

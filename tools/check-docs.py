@@ -64,6 +64,13 @@ def skipped(path):
     return any(part.startswith(SKIP_PREFIXES) for part in path.relative_to(ROOT).parts)
 
 
+def ignored(paths):
+    """The paths git ignores: a gitignored file (a vendor's model card copied under data/) is not a doc."""
+    rel = "\n".join(str(p.relative_to(ROOT)) for p in paths)
+    r = subprocess.run(["git", "-C", str(ROOT), "check-ignore", "--stdin"], input=rel, capture_output=True, text=True)
+    return {ROOT / line for line in r.stdout.splitlines()}
+
+
 def linked_targets(index):
     """Resolved .md targets an index page links to (a link to a folder counts as its README)."""
     out = set()
@@ -150,6 +157,8 @@ def method_drift():
 
 def main():
     files = [p for p in ROOT.rglob("*.md") if not skipped(p)]
+    gone = ignored(files)
+    files = [p for p in files if p not in gone]
     anchors = {p: {slug(h) for h in re.findall(r"^#+\s+(.*)$", strip_code(p.read_text()), re.M)}
                for p in files}
     problems = []

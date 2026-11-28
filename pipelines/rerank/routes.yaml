@@ -1,0 +1,10 @@
+# The champion route of each step (docs/specs/serving.md#decisions, row 14): the gateway name that answers it, the
+# prompt and the prompt's sha256. Changed only by promote_route.py after a gate report passed against the current
+# champion, then committed by a person; the rerank chart renders the gateway's alias "rerank" from it. The first
+# champion, rerank-gpt (today's deployment), was made so by the service, not by a gate, so its report is null; a
+# promoted route names the MLflow run of the gate report that promoted it.
+rerank:
+  model: rerank-gpt
+  prompt: prompts/rerank-v1.txt
+  prompt_sha256: 018ef808dfd06fbce22e493c8227cde8c35af705cb572122d809cd2d4d751719
+  report: null

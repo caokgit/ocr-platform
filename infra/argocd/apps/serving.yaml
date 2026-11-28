@@ -1,0 +1,33 @@
+# The serving chart (pipelines/serving/): Triton in lab-serve, the detector's serving workflows and their code in
+# ai-team, rendered from GitHub with the synced commit as a Helm parameter (docs/specs/serving.md#layout). Triton's
+# replica count belongs to infra/scripts/serve.py, so Argo CD sets it only at creation (0) and ignores it after.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: serving
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: git@github.com:caokgit/ocr-platform.git
+    targetRevision: main
+    path: pipelines/serving
+    helm:
+      parameters:
+        - {name: gitCommit, value: $ARGOCD_APP_REVISION}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: lab-serve
+  ignoreDifferences:
+    - {group: apps, kind: Deployment, jsonPointers: [/spec/replicas]}
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - SkipDryRunOnMissingResource=true
+      - ServerSideApply=true
+      - RespectIgnoreDifferences=true
+    retry:
+      limit: 10
+      backoff: {duration: 15s, factor: 2, maxDuration: 3m}

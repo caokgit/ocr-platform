@@ -1,0 +1,8 @@
+# Model serving, as a Helm chart that Argo CD renders from GitHub (docs/specs/serving.md#layout): Triton in lab-serve,
+# scaled to zero by default; the detector's WorkflowTemplates (build-detector-engines, t5-measure) and their code as
+# ConfigMaps in ai-team; the identities and NetworkPolicies they need. vLLM and the gateway come in steps 2 and 3.
+apiVersion: v2
+name: serving
+description: Serve the region detector from @champion on Triton in four precisions, measured against today's CPU (T5)
+type: application
+version: 0.1.0

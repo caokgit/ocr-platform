@@ -1,0 +1,24 @@
+# The gate's code and the prompts, read from this chart's own files, so a run's code is exactly the synced commit.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rerank-code
+  namespace: ai-team
+  labels: {lab/git-commit: {{ .Values.gitCommit | quote }}}
+data:
+{{- range $name := list "client.py" "gold_gate.py" "routes.yaml" "requirements.txt" }}
+  {{ $name }}: |   # "|" keeps the file's final newline, so a hash of it equals Git's
+{{ $.Files.Get $name | indent 4 }}
+{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rerank-prompts
+  namespace: ai-team
+  labels: {lab/git-commit: {{ .Values.gitCommit | quote }}}
+data:
+{{- range $path, $_ := .Files.Glob "prompts/*.txt" }}
+  {{ base $path }}: |
+{{ $.Files.Get $path | indent 4 }}
+{{- end }}

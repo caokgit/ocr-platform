@@ -1,0 +1,35 @@
+# Who may do what (docs/specs/serving.md#security-and-tenancy, decision 16): the workflow pods' ServiceAccount in
+# ai-team with only what Argo's executor needs; the AI engineer's existing identity (detector chart) already submits
+# any WorkflowTemplate in ai-team and reads its pods.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: serving-steps, namespace: ai-team}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: serving-steps, namespace: ai-team}
+rules:
+  - apiGroups: [argoproj.io]
+    resources: [workflowtaskresults]
+    verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: serving-steps, namespace: ai-team}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: serving-steps}
+subjects: [{kind: ServiceAccount, name: serving-steps, namespace: ai-team}]
+---
+# The AI engineer reads Triton's pods and logs in lab-serve (scaling it stays the platform engineer's, serve.py).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: ai-engineer-read, namespace: lab-serve}
+rules:
+  - apiGroups: [""]
+    resources: [pods, pods/log, events]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: ai-engineer-read, namespace: lab-serve}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: ai-engineer-read}
+subjects: [{kind: ServiceAccount, name: ai-engineer, namespace: ai-team}]

@@ -1,0 +1,48 @@
+# Values of the serving chart (docs/specs/serving.md). gitCommit is set by Argo CD from its build environment
+# ($ARGOCD_APP_REVISION, infra/argocd/apps/serving.yaml); the rest are the spec's choices.
+gitCommit: unknown
+ultralyticsImage: docker.io/ultralytics/ultralytics:8.4.142@sha256:75653076524f6fbe45d0c0a530b6807cd1ed4e14d0c8e49804dd9e54f550a831  # 2b's (row 2)
+vllmImage: docker.io/vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e  # index; amd64 91ee972a..., row 6
+tritonImage: nvcr.io/nvidia/tritonserver:26.10-py3@sha256:b404f7de5dbeeefe0b17d7d149745a50d0989a25d0d831433b5ba63c716c2fcd      # F0 (c), row 1
+trainQueue: ai-team                 # the engine build's GPU step (row 2)
+serveQueue: serve                   # Triton (row 7)
+mlflowUri: http://mlflow.mlflow.svc:5000
+s3Endpoint: http://seaweedfs-all-in-one.lab-data.svc:8333
+s3Secret: train-s3                  # read-only: the dataset copy and the test list (2b)
+servingS3Secret: serving-s3         # writes only under serving/ (row 3)
+tritonS3Secret: triton-s3           # reads only under serving/, Triton's init container (row 3)
+vllmS3Secret: triton-s3           # the same read-only identity, vLLM's init container (row 6)
+dataset: 2026-09-24-4a208a33d4ca
+repositoryPrefix: serving/models/
+calibration: {pages: 500, seed: 0}  # INT8 (row 2, F6)
+tritonUrl: http://triton.lab-serve.svc:8000
+minFreeMiB:
+  build: 2000                       # the engine build's floor on its card
+  triton: 2000                      # Triton's floor (row 7)
+exportDeadlineSeconds: 10800
+vllm:                               # row 6: the checkpoint copied by pipelines/serving/copy_vlm.py, one Deployment per row
+  prefix: serving/vlm/qwen3-vl-4b-instruct-fp8/fefbb44cbcce8d1bb7e20b920b94f77432b3446d/
+  gpuMemoryUtilization: "0.70"
+  maxModelLen: 8192
+  fetchMaxMBps: 60                  # the 6 GB into the claim steadily, an fsync every 32 MiB: about 100 s, once per revision
+  maxNumSeqs: 4                     # the gate sends 2 at a time; the cache holds about 1.5 requests of full length
+  limitMmPerPrompt: {image: {count: 6, width: 1024, height: 1024}, video: 0}   # 6 sheets of 1,024 px; no video
+  overrideGenerationConfig: {temperature: 0}   # the checkpoint samples at 0.7; the gate's VLM answers greedily (row 11)
+  rows:
+    # minFreeMiB: the row's measured process plus 400 (row 7, 2026-11-25): 8,334 and 8,828 MiB at 0.70
+    vllm: {servedName: qwen3-vl-4b-instruct-fp8, extraArgs: [], minFreeMiB: 8734}
+    vllm-kv8: {servedName: qwen3-vl-4b-instruct-fp8-kv8, extraArgs: [--kv-cache-dtype=fp8], minFreeMiB: 9228}   # e4m3: e5m2 is refused with an FP8 checkpoint
+measure:
+  warmup: 20
+  concurrency: "1,2,4,8"
+resources:
+  # INT8's data preparation holds the 500 pages about twice as float32, 2.5 GB each: 5 GiB was OOMKilled (2026-11-24)
+  export:   {requests: {cpu: "4", memory: 6Gi}, limits: {cpu: "8", memory: 10Gi}}
+  plans:    {requests: {cpu: "2", memory: 3Gi, nvidia.com/gpu: 1}, limits: {cpu: "2", memory: 3Gi, nvidia.com/gpu: 1}}
+  step:     {requests: {cpu: "1", memory: 1Gi}, limits: {cpu: "2", memory: 2Gi}}
+  cpuRow:   {requests: {cpu: "2", memory: 2Gi}, limits: {cpu: "2", memory: 2Gi}}   # today's CPU (row 5): 2 CPUs
+  client:   {requests: {cpu: "4", memory: 3Gi}, limits: {cpu: "4", memory: 4Gi}}
+  triton:   {requests: {cpu: "2", memory: 3Gi, nvidia.com/gpu: 1}, limits: {cpu: "2", memory: 3Gi, nvidia.com/gpu: 1}}
+  vllm:     {requests: {cpu: "4", memory: 8Gi, nvidia.com/gpu: 1}, limits: {cpu: "4", memory: 8Gi, nvidia.com/gpu: 1}}
+  vllmFetch: {requests: {cpu: 500m, memory: 512Mi}, limits: {cpu: "2", memory: 1Gi}}
+  fetch:    {requests: {cpu: 200m, memory: 128Mi}, limits: {cpu: "1", memory: 256Mi}}

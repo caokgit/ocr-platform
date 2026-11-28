@@ -1,0 +1,80 @@
+# Triton (docs/specs/serving.md#decisions, rows 1, 3, 7, 16): scaled to zero by default, started by
+# infra/scripts/serve.py; a Kueue workload of the LocalQueue serve; explicit model control, so the repository API
+# loads one variant at a time. Two init containers: the free-VRAM check on the card the pod was given (exit 75 below
+# the floor), then the repository downloaded from the bucket into an emptyDir with the triton identity.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: triton
+  namespace: lab-serve
+  labels: {app: triton, kueue.x-k8s.io/queue-name: {{ .Values.serveQueue }}, lab/git-commit: {{ .Values.gitCommit | quote }}}
+spec:
+  replicas: 0                     # Argo CD ignores this field after creation (infra/argocd/apps/serving.yaml)
+  strategy: {type: Recreate}      # a surge pod would ask for a second GPU and wait
+  selector: {matchLabels: {app: triton}}
+  template:
+    metadata:
+      # no commit stamp here: a new commit would change the pod template and restart Triton at every sync, and in
+      # Recreate's gap a queued training takes its GPU (2026-11-24); the stamp is on the Deployment above
+      labels: {app: triton, kueue.x-k8s.io/queue-name: {{ .Values.serveQueue }}}
+    spec:
+      runtimeClassName: nvidia
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000}   # the image's triton-server user
+      initContainers:
+        - name: card
+          image: {{ .Values.tritonImage }}
+          command:
+            - bash
+            - -c
+            - |
+              set -euo pipefail
+              free=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1)
+              echo "card: $(nvidia-smi --query-gpu=name,uuid,memory.used,memory.total --format=csv,noheader | head -1); device $(ls /dev | grep -E '^nvidia[0-9]+$' | tr '\n' ' '); free ${free} MiB, floor ${FLOOR} MiB"
+              if [ "$free" -lt "$FLOOR" ]; then echo "card busy: not starting"; exit 75; fi
+          env:
+            - {name: FLOOR, value: {{ .Values.minFreeMiB.triton | quote }}}
+          resources: {{ toJson .Values.resources.triton }}
+        - name: fetch
+          image: {{ .Values.tritonImage }}
+          command: [python3, -I, /code/s3get.py, {{ .Values.repositoryPrefix | quote }}, /models]
+          env:
+            - {name: S3_ENDPOINT, value: {{ .Values.s3Endpoint | quote }}}
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom: {secretKeyRef: {name: {{ .Values.tritonS3Secret }}, key: AWS_ACCESS_KEY_ID}}
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom: {secretKeyRef: {name: {{ .Values.tritonS3Secret }}, key: AWS_SECRET_ACCESS_KEY}}
+          volumeMounts:
+            - {name: models, mountPath: /models}
+            - {name: code, mountPath: /code}
+          resources: {{ toJson .Values.resources.fetch }}
+      containers:
+        - name: triton
+          image: {{ .Values.tritonImage }}
+          args: [tritonserver, --model-repository=/models, --model-control-mode=explicit, --exit-on-error=false]
+          ports:
+            - {name: http, containerPort: 8000}
+            - {name: grpc, containerPort: 8001}
+            - {name: metrics, containerPort: 8002}
+          readinessProbe:
+            httpGet: {path: /v2/health/ready, port: 8000}
+            periodSeconds: 5
+          volumeMounts:
+            - {name: models, mountPath: /models}
+            - {name: shm, mountPath: /dev/shm}
+          resources: {{ toJson .Values.resources.triton }}
+      volumes:
+        - {name: models, emptyDir: {sizeLimit: 4Gi}}
+        - {name: shm, emptyDir: {medium: Memory, sizeLimit: 256Mi}}
+        - {name: code, configMap: {name: triton-code}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: triton, namespace: lab-serve}
+spec:
+  selector: {app: triton}
+  ports:
+    - {name: http, port: 8000}
+    - {name: grpc, port: 8001}
+    - {name: metrics, port: 8002}

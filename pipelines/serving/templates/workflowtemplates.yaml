@@ -1,0 +1,195 @@
+# The detector's serving workflows (docs/specs/serving.md#the-job, decisions 2 to 5):
+#   argo submit -n ai-team --from workflowtemplate/build-detector-engines     # @champion's four variants, once per version
+#   argo submit -n ai-team --from workflowtemplate/t5-measure                 # T5's table; Triton up first (serve.py up triton)
+# The steps share one workflow volume (a local-path claim, removed with the workflow).
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: build-detector-engines
+  namespace: ai-team
+  labels: {lab/git-commit: {{ .Values.gitCommit | quote }}}
+spec:
+  serviceAccountName: serving-steps
+  entrypoint: main
+  podMetadata:
+    labels: {lab/git-commit: {{ .Values.gitCommit | quote }}}
+  securityContext: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000}
+  arguments:
+    parameters:
+      - {name: dataset, value: {{ .Values.dataset | quote }}}
+      - {name: rebuild, value: "false"}    # true builds again even when the bucket holds @champion's four variants
+  volumes:
+{{ include "serving.volumes" . | indent 4 }}
+{{- include "serving.claim" . }}
+  templates:
+    - name: main
+      dag:
+        tasks:
+          - name: resolve
+            template: resolve
+          - name: export
+            depends: resolve
+            when: "'{{`{{tasks.resolve.outputs.parameters.built}}`}}' == 'false' || '{{`{{workflow.parameters.rebuild}}`}}' == 'true'"
+            template: export
+            arguments: {parameters: [{name: version, value: "{{`{{tasks.resolve.outputs.parameters.version}}`}}"}]}
+          - name: plans
+            depends: export
+            template: plans
+          - name: publish
+            depends: plans
+            template: publish
+            arguments: {parameters: [{name: version, value: "{{`{{tasks.resolve.outputs.parameters.version}}`}}"}]}
+    - name: resolve
+      activeDeadlineSeconds: 900
+      outputs:
+        parameters:
+          - {name: version, valueFrom: {path: /tmp/version}}
+          - {name: built, valueFrom: {path: /tmp/built}}
+      container:
+        image: {{ .Values.ultralyticsImage }}
+        command:
+{{ include "serving.run" (list "requirements.txt" "sync_champion.py" "resolve") | indent 10 }}
+        env:
+{{ include "serving.env" (list $ $.Values.s3Secret) | indent 10 }}
+        volumeMounts:
+{{ include "serving.mounts" . | indent 10 }}
+        resources: {{ toJson .Values.resources.step }}
+    - name: export
+      inputs: {parameters: [{name: version}]}
+      activeDeadlineSeconds: {{ .Values.exportDeadlineSeconds }}
+      container:
+        image: {{ .Values.ultralyticsImage }}
+        command:
+{{ include "serving.run" (list "requirements-export.txt" "build_engines.py" "export") | indent 10 }}
+        env:
+{{ include "serving.env" (list $ $.Values.s3Secret) | indent 10 }}
+          - {name: VERSION, value: "{{`{{inputs.parameters.version}}`}}"}
+          - {name: CALIB_PAGES, value: {{ .Values.calibration.pages | quote }}}
+          - {name: CALIB_SEED, value: {{ .Values.calibration.seed | quote }}}
+          - {name: CUDA_VISIBLE_DEVICES, value: ""}
+        volumeMounts:
+{{ include "serving.mounts" . | indent 10 }}
+        resources: {{ toJson .Values.resources.export }}
+    - name: plans
+      metadata:
+        labels: {kueue.x-k8s.io/queue-name: {{ .Values.trainQueue }}}
+      podSpecPatch: '{"runtimeClassName": "nvidia"}'
+      activeDeadlineSeconds: 3600
+      container:
+        image: {{ .Values.tritonImage }}
+        command: [python3, -I, /code/build_engines.py, plans]
+        env:
+          - {name: SHARED, value: /shared}
+          - {name: MIN_FREE_MIB, value: {{ .Values.minFreeMiB.build | quote }}}
+          - {name: HOME, value: /work}
+        volumeMounts:
+          - {name: work, mountPath: /work}
+          - {name: code, mountPath: /code}
+          - {name: shared, mountPath: /shared}
+        resources: {{ toJson .Values.resources.plans }}
+    - name: publish
+      inputs: {parameters: [{name: version}]}
+      activeDeadlineSeconds: 900
+      container:
+        image: {{ .Values.ultralyticsImage }}
+        command:
+{{ include "serving.run" (list "requirements.txt" "sync_champion.py" "publish") | indent 10 }}
+        env:
+{{ include "serving.env" (list $ $.Values.servingS3Secret) | indent 10 }}   {{- /* the serving identity: writes only under serving/ */}}
+          - {name: VERSION, value: "{{`{{inputs.parameters.version}}`}}"}
+        volumeMounts:
+{{ include "serving.mounts" . | indent 10 }}
+        resources: {{ toJson .Values.resources.step }}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: t5-measure
+  namespace: ai-team
+  labels: {lab/git-commit: {{ .Values.gitCommit | quote }}}
+spec:
+  serviceAccountName: serving-steps
+  entrypoint: main
+  podMetadata:
+    labels: {lab/git-commit: {{ .Values.gitCommit | quote }}}
+  securityContext: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000}
+  arguments:
+    parameters:
+      - {name: dataset, value: {{ .Values.dataset | quote }}}
+      - {name: variants, value: "detector_onnx_fp32,detector_trt_fp32,detector_trt_fp16,detector_trt_int8"}
+  volumes:
+{{ include "serving.volumes" . | indent 4 }}
+{{- include "serving.claim" . }}
+  templates:
+    - name: main
+      steps:
+        - [{name: cpu, template: cpu}]
+        - [{name: triton, template: triton}]
+    - name: cpu
+      activeDeadlineSeconds: 3600
+      container:
+        image: {{ .Values.ultralyticsImage }}
+        command:
+{{ include "serving.run" (list "requirements.txt" "t5_measure.py" "cpu") | indent 10 }}
+        env:
+{{ include "serving.env" (list $ $.Values.s3Secret) | indent 10 }}
+          - {name: WARMUP, value: {{ .Values.measure.warmup | quote }}}
+          - {name: CUDA_VISIBLE_DEVICES, value: ""}
+        volumeMounts:
+{{ include "serving.mounts" . | indent 10 }}
+        resources: {{ toJson .Values.resources.cpuRow }}
+    - name: triton
+      activeDeadlineSeconds: 7200
+      container:
+        image: {{ .Values.ultralyticsImage }}
+        command:
+{{ include "serving.run" (list "requirements.txt" "t5_measure.py" "triton") | indent 10 }}
+        env:
+{{ include "serving.env" (list $ $.Values.s3Secret) | indent 10 }}
+          - {name: TRITON_URL, value: {{ .Values.tritonUrl | quote }}}
+          - {name: VARIANTS, value: "{{`{{workflow.parameters.variants}}`}}"}
+          - {name: WARMUP, value: {{ .Values.measure.warmup | quote }}}
+          - {name: CONCURRENCY, value: {{ .Values.measure.concurrency | quote }}}
+          - {name: CUDA_VISIBLE_DEVICES, value: ""}
+        volumeMounts:
+{{ include "serving.mounts" . | indent 10 }}
+        resources: {{ toJson .Values.resources.client }}
+---
+# F19's detector half (docs/specs/serving.md#acceptance): one service run's pages through Triton, boxes against the
+# recorded ones. argo submit -n ai-team --from workflowtemplate/document-detect
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: document-detect
+  namespace: ai-team
+  labels: {lab/git-commit: {{ .Values.gitCommit | quote }}}
+spec:
+  serviceAccountName: serving-steps
+  entrypoint: detect
+  podMetadata:
+    labels: {lab/git-commit: {{ .Values.gitCommit | quote }}}
+  securityContext: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000}
+  arguments:
+    parameters:
+      - {name: dataset, value: {{ .Values.dataset | quote }}}
+      - {name: doc, value: "renders/doc-01a15494/"}
+      - {name: variant, value: detector_trt_fp16}
+  volumes:
+{{ include "serving.volumes" . | indent 4 }}
+{{- include "serving.claim" . }}
+  templates:
+    - name: detect
+      activeDeadlineSeconds: 1800
+      container:
+        image: {{ .Values.ultralyticsImage }}
+        command:
+{{ include "serving.run" (list "requirements.txt" "document_detect.py" "") | indent 10 }}
+        env:
+{{ include "serving.env" (list $ $.Values.s3Secret) | indent 10 }}
+          - {name: TRITON_URL, value: {{ .Values.tritonUrl | quote }}}
+          - {name: DOC, value: "{{`{{workflow.parameters.doc}}`}}"}
+          - {name: VARIANT, value: "{{`{{workflow.parameters.variant}}`}}"}
+          - {name: CUDA_VISIBLE_DEVICES, value: ""}
+        volumeMounts:
+{{ include "serving.mounts" . | indent 10 }}
+        resources: {{ toJson .Values.resources.step }}

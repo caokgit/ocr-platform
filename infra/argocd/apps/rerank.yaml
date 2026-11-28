@@ -1,0 +1,30 @@
+# The rerank chart (pipelines/rerank/): the LiteLLM gateway in lab-serve, its config rendered from routes.yaml, and the
+# gate-rerank WorkflowTemplate with its code in ai-team, rendered from GitHub with the synced commit as a Helm
+# parameter (docs/specs/serving.md#layout). Its Secrets are made by infra/scripts/lab-credentials.py, never in Git.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: rerank
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: git@github.com:caokgit/ocr-platform.git
+    targetRevision: main
+    path: pipelines/rerank
+    helm:
+      parameters:
+        - {name: gitCommit, value: $ARGOCD_APP_REVISION}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: lab-serve
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - SkipDryRunOnMissingResource=true
+      - ServerSideApply=true
+    retry:
+      limit: 10
+      backoff: {duration: 15s, factor: 2, maxDuration: 3m}

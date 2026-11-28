@@ -1,0 +1,23 @@
+# The steps' code, read from this chart's own files, so a run's code is exactly the synced commit. The scorer is the
+# 2b gate's own (the detector chart's ConfigMap detector-code, mounted at /detector).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: serving-code
+  namespace: ai-team
+  labels: {lab/git-commit: {{ .Values.gitCommit | quote }}}
+data:
+{{- range $name := list "build_engines.py" "sync_champion.py" "t5_measure.py" "document_detect.py" "s3get.py" "triton-config.pbtxt" "requirements.txt" "requirements-export.txt" }}
+  {{ $name }}: |-
+{{ $.Files.Get $name | indent 4 }}
+{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: triton-code
+  namespace: lab-serve
+  labels: {lab/git-commit: {{ .Values.gitCommit | quote }}}
+data:
+  s3get.py: |-
+{{ .Files.Get "s3get.py" | indent 4 }}

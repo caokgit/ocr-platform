@@ -179,13 +179,17 @@ reading the playbooks and k3s's code, and why each change to the machine adds it
 | Running k3s, its containers, mounts, `cni0`, `flannel.1`, pod network spaces, `KUBE-`/`CNI-`/`FLANNEL` iptables and ip6tables rules | k3s at start | 1 (`lab-down`) | lab-down's counts, all 0 |
 | `/usr/local/bin/k3s`, `k3s-killall.sh`, `k3s-uninstall.sh`, `k3s.service`, `k3s.service.env`, `/etc/rancher/k3s`, `/run/k3s`, `/run/flannel`, `/var/lib/cni`, `/var/lib/kubelet`, the data dir `/mnt/data/k3s` (images, cluster state, every cluster Secret, the CA) | The installer, k3s | 3 (`K3S_DATA_DIR=/mnt/data/k3s k3s-uninstall.sh`, read in the v1.36.5 installer) | Each absent |
 | The data path's state ([2a spec](data-path.md#teardown-additions)): its volumes on local-path under `/mnt/data/k3s/storage` (Postgres, Kafka, SeaweedFS; Debezium's offsets and Spark's checkpoint and package cache when they come), the operators' CRDs and webhooks, the `lab-data` Secrets (role passwords, the S3 key, made by `infra/scripts/lab-credentials.py`) | Argo CD, the operators, the credentials step | 3, inside the data dir | `/mnt/data/k3s` absent |
+| The training platform's state ([2b spec](training-platform.md#teardown-additions)): Argo Workflows', Kueue's and MLflow's objects, CRDs and webhooks and the workflows' history in the cluster state; the database `mlflow` inside `lab-pg`'s volume; the bucket's `mlflow/` and `models/` prefixes inside SeaweedFS's volume; the SeaweedFS identities `mlflow` and `train` and the Secrets `lab-pg-mlflow`, `mlflow-db`, `mlflow-s3`, `train-s3`, `ai-engineer-token` (made by `infra/scripts/lab-credentials.py` and the detector chart); the Ultralytics and MLflow images in k3s's image store; the training pods' `emptyDir`s under the kubelet's folder; the device plugin's GPU 1 setting (a value in the cluster) | Argo CD, the credentials step, the training runs | 3, inside the data dir; the `emptyDir`s with step 5's `/mnt/data/k3s-kubelet` | `/mnt/data/k3s` and `/mnt/data/k3s-kubelet` absent |
+| Model serving's state ([3a spec](serving.md#teardown-additions)): the Triton image `tritonserver:26.10-py3` (9.45 GB, pulled 2026-11-24 for F0 (c)) in k3s's image store; from step 1 the `lab-serve` and `gpu-reserve` namespaces with Triton's Deployment and the Secret `triton-s3`, the Secret `ai-team/serving-s3`, the S3 identities `serving` and `triton` in SeaweedFS's config Secret, the LocalQueues `serve` and `reserve`, the workflows' shared claims under local-path's storage, the bucket's `serving/` prefix (the four variants); from step 2 the gateway's image `litellm-non_root:v1.108.15` (644 MB compressed) and the Application `rerank` with the gateway's Deployment, ConfigMap and the Secrets `litellm-db`, `litellm-keys`, `litellm-azure` (a copy of the client's GPT key: the key itself is the client's and stays) and `gateway-ocr` in `lab-serve`, `ai-team/gateway-ai-engineer` and the WorkflowTemplate `gate-rerank`, the role and database `litellm` with `lab-data/lab-pg-litellm`, the bucket's `renders/` prefix (110 renders, the questions and the manifest); from step 3 the vLLM image `vllm-openai:v0.33.0` (9.74 GB compressed), the Deployments `vllm` and `vllm-kv8` with their Service and NetworkPolicy, the bucket's `serving/vlm/` (the checkpoint, 6.04 GB), the VLM's claim `vlm-checkpoint` under local-path's storage (O12, 2026-11-25; before, `emptyDir` copies gone with each pod) | 3a's probe and build | 3, inside the data dir | `/mnt/data/k3s` absent |
 | `/etc/rancher/node`, `/etc/rancher`, `/var/log/pods`, `/var/log/containers` (the pods' logs, on `/`) | k3s, the kubelet; **not** removed by k3s's scripts | 4 | Each absent |
 | Host paths the GPU Operator and the kubelet write (scan, 2026-10-30): `/usr/libexec/kubernetes/kubelet-plugins/volume/exec` (the kubelet, created 15:02:58, empty folders), `/run/nri/nri.sock` (k3s's containerd, created at each start; nothing listens once k3s stops), `/var/run/cdi/k8s.device-plugin.nvidia.com-gpu.json` (the device plugin's; the host's `nvidia.yaml` beside it stays), `/run/nvidia/{driver,mps,validations}` (created 19:44, the Operator's first sync), `/etc/kubernetes/node-feature-discovery` (NFD; `/etc/kubernetes` itself created by it) | GPU Operator pods (host paths) | 4, only paths absent from the baseline | Each absent; `/var/run/cdi` equals the baseline |
 | kube-router's ipsets `KUBE-*` | k3s's network policy controller; **not** removed by k3s's scripts | 2 | `ipset list -n` has no `KUBE-` set |
 | `var-lib-kubelet.mount`, `k3s.service.d/`, `/mnt/data/k3s-kubelet` | `bootstrap.yml` | 5, then `daemon-reload` and `reset-failed` | `systemctl list-unit-files 'k3s*' 'var-lib-kubelet*'` empty |
+| `mnt-data-k3s-server-db.mount` and `/var/lib/lab-k3s-db` (k3s's database on the NVMe, 2026-11-25) | `bootstrap.yml` (tag `db-nvme`) | 2b unmounts it (else step 3's `rm -rf` of the data dir meets a busy mount), 5 removes the unit and the folder | `systemctl list-unit-files 'mnt-data-k3s*'` empty; `/var/lib/lab-k3s-db` absent |
 | ufw rules commented `ml-lab k3s` (IPv4 and IPv6) | `bootstrap.yml` | 6 | ufw rules equal the baseline's |
 | `/etc/ml-lab/` (Argo CD's key pair) | `deploy-key.yml` | 7 | Absent |
 | `/root/.ansible`, `~/.ansible`, `/root/.kube` (the API discovery cache of `k3s kubectl` run as root) | Ansible, the playbooks' `k3s kubectl` calls (scan, 2026-10-30) | 7 and 11 | Absent |
+| The account's login traces in its home: `~/.local` (only `state/wireplumber`, the audio service's state), `~/.cache` (only `motd.legal-displayed`, Ubuntu's login banner marker), `~/snap` (only `snapd-desktop-integration`, snapd's per-user service), all created 2026-10-23 15:52 at the lab's first SSH login; `~/.sudo_as_admin_successful` (empty, 16:10, the first `sudo`); the account and its skeleton files date from 2026-10-18 15:59 and stay. `~/.local` found by the scan of 2026-11-15, the other three by the check after teardown (2026-11-28) | The account's login sessions; **every login recreates them**, including Ansible's own and any check after teardown (2026-11-28: the teardown removed `~/.local`, the 12:33 check's login brought it back) | 11, last: [remove-login-traces.sh](../../infra/scripts/remove-login-traces.sh) starts a detached removal that waits 60 s for the play's last sessions and the user's services to end (no ssh connection sharing, so each task's login ends with it), each item only while it holds nothing else (and an `~/.ansible` the play's own tasks leave) | Not checkable without a login, which recreates them: the script's own guards are the check. Known limit: the waiting process keeps the session open, so the user's services stop after it and may rewrite `~/.local`; a root one-shot timer would not, left as it is (2026-11-28) |
 | `/etc/sudoers.d/<user>` (D13) | Me, 2026-10-23; adopted by `bootstrap.yml` | 10 | `sudo -n true` fails |
 | The laptop's key in `~/.ssh/authorized_keys`; `~/.ssh` itself (both created by `ssh-copy-id`, 2026-10-23 15:52:31, holding nothing else) | Me, 2026-10-23 | 11, last: the whole `~/.ssh` while it holds only the lab's key, else the key line only | `ssh -o BatchMode=yes gpu-box true` refused |
 | Kernel modules k3s and Flannel load that were not loaded before: `br_netfilter`, `vxlan`, `udp_tunnel`, `ip6_udp_tunnel`, `ip_set`, `xt_set` (scan, 2026-10-30). `overlay`, `nf_conntrack`, `iptable_nat`, `iptable_filter` are shared with Docker and stay | k3s at start (`syssetup/setup.go`), Flannel | 8, if unused; else the next reboot | `lsmod` |
@@ -230,27 +234,61 @@ and `3600` s. `check.yml` records them from 2026-10-30, and the runbook lists th
 Also left: the lab's lines in the machine's shared system logs (journald, `syslog`, `kern.log`, `auth.log`,
 `ufw.log`), which belong to everyone on the machine.
 
+### Saved before teardown
+
+**Step 3 deletes everything in `/mnt/data/k3s`, so what cannot be rebuilt is copied to the laptop first** (2026-11-28,
+when the lab closed after 3a). What can be rebuilt is not copied: the Postgres copy and the lake come back
+from the snapshot on the laptop ([2a](data-path.md)), the images from their registries, the renders and the gold set
+from their scripts. What cannot is the work of the runs:
+
+| Saved | From | Why it cannot be rebuilt | Left out |
+|---|---|---|---|
+| The bucket's `models/` (the base weights, the trained candidates) | `lab-lake` in SeaweedFS | A retrain gives other weights (GPU nondeterminism) | |
+| The bucket's `mlflow/` (every run's artifacts: weights, plots, reports) | `lab-lake` | Same | |
+| The bucket's `serving/` (Triton's four variants, ONNX and TensorRT) | `lab-lake` | Built from the weights above; kept so the measured variants stay comparable | `serving/vlm/`: the public Qwen3-VL checkpoint (6.04 GB), downloadable again |
+| MLflow's backend store, the database `mlflow` (runs, metrics, params, tags, the registry, aliases) | `lab-pg` | The lineage and the gate's history live only there | The gateway's `litellm` database (spend logs) |
+
+How: [save-before-teardown.py](../../infra/scripts/save-before-teardown.py) runs from the laptop with the slim lab up
+(SeaweedFS and `lab-pg` run in it, [serving, decision 19](serving.md#decisions)): it reads the bucket through a
+port-forward with the key of the Secret `lab-s3` held in memory, as [put_object.py](../../pipelines/detector/put_object.py)
+does, takes `pg_dump -Fc` of `mlflow` inside `lab-pg`'s pod, and writes both into the gitignored
+`backups/box-<date>/` (files mode 600, laptop only, as the dataset's archive) with a `SHA256SUMS` file. Acceptance: every object's size equals the bucket's listing, every
+single-part object's MD5 equals its ETag, `pg_restore --list` reads the dump, and `sha256sum -c` passes. Nothing
+on the box changes; the script only reads.
+
 ### Steps
 
-[teardown.yml](../../infra/ansible/teardown.yml), in order, each verified before the next:
+[teardown.yml](../../infra/ansible/teardown.yml), in order, each verified before the next, after the save above:
 
-1. `lab-down`; then pause until I confirm the GitHub deploy key is deleted (revoked at the server first).
+1. `lab-down`; then pause until I confirm the GitHub deploy key is deleted (revoked at the server first). A run
+   without a terminal (an agent's shell) does not pause, so there the key is deleted before the run and GitHub's
+   refusal of it checked from the machine ([runbook, step 3](../runbooks/gpu-box-teardown.md#3-teardown-when-the-lab-ends)).
 2. Destroy kube-router's `KUBE-*` ipsets, with k3s's own `ipset` tool (the machine has none), so before step 3
    removes it.
+2b. Stop `mnt-data-k3s-server-db.mount`, so the database's folder is the data dir's own again.
 3. `K3S_DATA_DIR=/mnt/data/k3s k3s-uninstall.sh`.
 4. Remove what k3s leaves: `/etc/rancher`, `/var/log/pods`, `/var/log/containers`, the device plugin's CDI
    file, the GPU Operator's host folders (`/etc/kubernetes`, `/run/nvidia`), `/usr/libexec/kubernetes` and
    `/run/nri` (each whole only if nothing else is in it or uses it).
-5. Remove `var-lib-kubelet.mount`, `k3s.service.d/`, `/mnt/data/k3s-kubelet`; `daemon-reload`.
+5. Remove `var-lib-kubelet.mount`, `mnt-data-k3s-server-db.mount`, `k3s.service.d/`, `/mnt/data/k3s-kubelet`, `/var/lib/lab-k3s-db`; `daemon-reload`.
 6. Delete the lab's ufw rules (the two allows, the denies for IPv4 and IPv6).
 7. Remove `/etc/ml-lab`, `/root/.ansible`, `/root/.kube`.
 8. Unload the modules the lab loaded where nothing uses them; remove containerd's AppArmor profile; list
    what the kernel keeps until the next reboot.
 9. `check.yml -e label=teardown`, compared with the baseline and with every table above.
 10. Remove `/etc/sudoers.d/<user>`; check `sudo -n true` fails.
-11. Remove `~/.ansible`, then the laptop's login, last: the whole `~/.ssh` while it holds only the lab's key
+11. Remove `~/.ansible`; start the delayed removal of the login traces (the row above), which runs after the session ends; then the laptop's login, last: the whole `~/.ssh` while it holds only the lab's key
     (as `ssh-copy-id` created it), else only the key line; check from the laptop that the key login is
     refused.
+
+**Checked after the run, by password** (2026-11-28: the key login is gone, so the last check logs in with my password, given to
+`ssh` and `sudo -S` at run time and never printed):
+[box-clean-check.sh](../../infra/scripts/box-clean-check.sh) only reads, at the lowest CPU and disk priority, and lists
+anything left: every path of the tables above, units, mounts and processes, the network (`cni0`, `flannel.1`, iptables
+lines, ufw rules, pod network spaces), the kernel's leftovers, the account's home, crontab and groups, **every file the
+account owns on every disk**, and k3s-, kube- or ml-lab-named paths under `/etc`, `/usr`, `/opt`, `/var/lib` and
+`/root`. It covers what `check.yml` does not: files outside the inventory's own paths. Its login recreates the login
+traces, so the delayed removal runs once more after it, and nobody logs in after that.
 
 ## Acceptance
 

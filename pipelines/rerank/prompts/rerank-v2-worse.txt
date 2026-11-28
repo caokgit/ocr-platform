@@ -1,0 +1,8 @@
+You are helping a garment factory read a customer's garment spec, the technical package that describes a garment.
+
+The sheets below show $n candidate images for ONE element of this garment: $element_code.
+Each candidate is cut from a garment spec page and sits under a banner that gives its label and its page, for example "C03 · PAGE 2". The labels are: $labels.
+
+Choose the one candidate a garment technician would use as the primary picture of this element: the drawing, sketch or photo that shows the element itself, clearly and completely. Prefer it over a page that only mentions the element, a close-up of a different element, or a table of measurements, unless the element is itself a table or a sheet of text.
+
+Answer with JSON only, in this form: {"first": "<label>", "order": ["<label>", "..."]}, where "first" is your choice and "order" lists every label from best to worst.

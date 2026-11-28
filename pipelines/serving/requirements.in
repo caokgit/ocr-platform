@@ -1,0 +1,5 @@
+# What the measuring steps add to the Ultralytics image (docs/specs/serving.md#decisions, rows 5 and 17).
+# Compiled with hashes into requirements.txt (command in requirements.txt's header); installed --no-deps.
+mlflow-skinny==3.18.0
+boto3==1.44.3
+tritonclient[http]==2.74.0

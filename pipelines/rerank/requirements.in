@@ -1,0 +1,4 @@
+# What the rerank client and the gate add to the Ultralytics image (docs/specs/serving.md#decisions, rows 8 and 17):
+# the same versions as the serving steps'. Compiled with hashes into requirements.txt by lock.sh; installed --no-deps.
+mlflow-skinny==3.18.0
+boto3==1.44.3

@@ -1,0 +1,8 @@
+# The rerank step's gateway and gate, as a Helm chart that Argo CD renders from GitHub (docs/specs/serving.md#layout):
+# the LiteLLM gateway in lab-serve, its config rendered from routes.yaml, and the gate-rerank WorkflowTemplate with its
+# code and prompts as ConfigMaps in ai-team. A chart of its own because a chart reads only its own files.
+apiVersion: v2
+name: rerank
+description: One OpenAI-compatible gateway in front of GPT and the VLM, and the gold-set gate that decides its routes
+type: application
+version: 0.1.0

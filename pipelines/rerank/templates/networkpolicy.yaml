@@ -1,0 +1,31 @@
+# Decision 16: ingress to the gateway from ai-team only (and port-forwards, which arrive inside the pod); its egress to
+# DNS, lab-pg, vLLM in lab-serve and Azure OpenAI on public HTTPS. In ai-team, the workflow pods gain egress to the
+# gateway's port (added to the detector chart's policy: policies union).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: litellm, namespace: lab-serve}
+spec:
+  podSelector: {matchLabels: {app: litellm}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ai-team}}}]
+      ports: [{port: 4000, protocol: TCP}]
+  egress:
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}}]
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: lab-data}}}]
+      ports: [{port: 5432, protocol: TCP}]
+    - to: [{podSelector: {matchLabels: {app: vllm}}}]
+      ports: [{port: 8000, protocol: TCP}]
+    - to: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]}}]
+      ports: [{port: 443, protocol: TCP}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: gateway-clients, namespace: ai-team}
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: lab-serve}}, podSelector: {matchLabels: {app: litellm}}}]
+      ports: [{port: 4000, protocol: TCP}]

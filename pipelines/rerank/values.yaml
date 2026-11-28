@@ -1,0 +1,26 @@
+# Values of the rerank chart (docs/specs/serving.md, decisions 8 to 16). gitCommit is set by Argo CD from its build
+# environment ($ARGOCD_APP_REVISION, infra/argocd/apps/rerank.yaml); the rest are the spec's choices.
+gitCommit: unknown
+# 1.108.15 LTS, the non-root variant (uid 65534); keyless signature and Trivy checked 2026-11-24 (decision 12)
+gatewayImage: ghcr.io/berriai/litellm-non_root:v1.108.15@sha256:58f6d7c22857e2a755a3d3aee8d55d1662524a2a29b8035d58eafbbf45d88274
+ultralyticsImage: docker.io/ultralytics/ultralytics:8.4.142@sha256:75653076524f6fbe45d0c0a530b6807cd1ed4e14d0c8e49804dd9e54f550a831  # 2b's, already on the box
+mlflowUri: http://mlflow.mlflow.svc:5000
+s3Endpoint: http://seaweedfs-all-in-one.lab-data.svc:8333
+s3Secret: train-s3                       # read-only: the renders and the questions (2b's identity)
+gatewayUrl: http://litellm.lab-serve.svc:4000
+gatewayKeySecret: gateway-ai-engineer    # the gate runs as the AI engineer's caller (decision 15)
+azure:
+  deployment: <client-gpt-deployment>    # rerank-gpt (decision 13)
+  apiVersion: "2025-02-01-preview"                 # 1.108.15's Azure chat path takes a dated version (its default)
+  baseModel: azure/<client-gpt-model>           # the price map's entry: $0.10 and $0.50 per million tokens
+vlm:
+  url: http://vllm.lab-serve.svc:8000/v1           # vLLM, step 3; absent until then, so rerank-vlm falls back (F10)
+  model: qwen3-vl-4b-instruct-fp8                  # vLLM's served name; the kv8 row serves <model>-kv8
+  maxInputTokens: 7000                             # decision 10's fit: above it, the context-window fallback
+gate:
+  concurrency: 2                 # per run; 4 for both: 4 gave 78 HTTP 429 on 2026-11-24
+  deadlineSeconds: 7200
+  championReport: 922c7223d53147d5929c530610d30f03   # rerank-gpt's noise report, m3 0.0764 (F11, 2026-11-24)
+resources:
+  gateway: {requests: {cpu: 250m, memory: 768Mi}, limits: {cpu: "1", memory: 1536Mi}}
+  client:  {requests: {cpu: "1", memory: 1Gi}, limits: {cpu: "2", memory: 2Gi}}

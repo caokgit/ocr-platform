@@ -1,0 +1,21 @@
+# F7, step 1's half (docs/specs/serving.md#acceptance): a GPU pod in the AI team's queue, standing for a training.
+# With the reservation placeholder and Triton admitted, the queue's 2 GPUs are used, so this pod must wait
+# SchedulingGated; after `serve.py down triton` it is admitted and lands on the free card, the lab's. It prints its
+# card and leaves. The Triton image is already in k3s's store, so nothing is pulled. Delete it after reading its log.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: queue-probe
+  namespace: ai-team
+  labels: {kueue.x-k8s.io/queue-name: ai-team}
+spec:
+  restartPolicy: Never
+  runtimeClassName: nvidia
+  securityContext: {runAsNonRoot: true, runAsUser: 1000}
+  containers:
+    - name: probe
+      image: nvcr.io/nvidia/tritonserver:26.10-py3@sha256:b404f7de5dbeeefe0b17d7d149745a50d0989a25d0d831433b5ba63c716c2fcd
+      command: [bash, -c, 'nvidia-smi --query-gpu=name,uuid --format=csv,noheader; ls /dev | grep -E "^nvidia[0-9]+$"']
+      resources:
+        requests: {cpu: 100m, memory: 64Mi}
+        limits: {nvidia.com/gpu: 1, memory: 128Mi}

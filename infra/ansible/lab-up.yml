@@ -12,10 +12,17 @@
       failed_when: false
       check_mode: false
 
+    - name: The profile is full or serving
+      ansible.builtin.assert:
+        that: profile in ['full', 'serving']
+        fail_msg: "profile={{ profile }}: full (the whole lab) or serving (the stream at zero, docs/specs/serving.md#decisions, row 19)"
+        quiet: true
+
     - name: Pre-checks
       ansible.builtin.import_tasks: tasks/pre-checks.yml
       vars:
         k3s_running: "{{ k3s_state.stdout == 'active' }}"
+        mem_floor_mib: "{{ serving_min_mem_available_mib if profile == 'serving' else min_mem_available_mib }}"
 
     - name: Start k3s (systemd mounts /var/lib/kubelet first)
       ansible.builtin.systemd_service:
@@ -38,6 +45,13 @@
       register: kubelet_mount
       changed_when: false
       failed_when: "'k3s-kubelet' not in kubelet_mount.stdout"
+      when: not ansible_check_mode
+
+    - name: k3s's database folder is the bind mount from the NVMe (O12)
+      ansible.builtin.command: findmnt -n -o SOURCE {{ k3s_data_dir }}/server/db
+      register: db_mount
+      changed_when: false
+      failed_when: "'lab-k3s-db' not in db_mount.stdout or 'nvme' not in db_mount.stdout"
       when: not ansible_check_mode
 
     - name: Read the kubeconfig
@@ -65,6 +79,127 @@
       diff: false
       when: not ansible_check_mode
 
+    - name: Pin the images of lab-serve's Deployments in k3s's containerd, so the kubelet's clean-up skips them (it spares an image for its first 2 minutes and runs every 5; docs/specs/serving.md#decisions, row 19)
+      ansible.builtin.shell:
+        cmd: |
+          k() { /usr/local/bin/k3s kubectl "$@"; }
+          k get namespace {{ serve_namespace }} >/dev/null 2>&1 || { echo "no {{ serve_namespace }} namespace"; exit 0; }
+          refs=$(k get deployments -n {{ serve_namespace }} -o jsonpath='{range .items[*]}{range .spec.template.spec.initContainers[*]}{.image}{"\n"}{end}{range .spec.template.spec.containers[*]}{.image}{"\n"}{end}{end}' | sort -u)
+          for image in $refs; do
+            repo=${image%@*}; digest=${image#*@}
+            case "${repo##*/}" in *:*) repo=${repo%:*};; esac   # the tag dropped: containerd keeps the record repo@digest
+            ref="$repo@$digest"
+            if ! /usr/local/bin/k3s crictl inspecti "$ref" >/dev/null 2>&1; then echo "missing $ref"; continue; fi
+            if /usr/local/bin/k3s crictl inspecti "$ref" | grep -q '"pinned": true'; then echo "pinned $ref"; continue; fi
+            /usr/local/bin/k3s ctr -n k8s.io images label "$ref" io.cri-containerd.pinned=pinned >/dev/null
+            /usr/local/bin/k3s crictl inspecti "$ref" | grep -q '"pinned": true' && echo "now pinned $ref" || { echo "not pinned $ref"; exit 1; }
+          done
+      register: pins
+      changed_when: "'now pinned' in pins.stdout"
+      become: true
+      when: not ansible_check_mode
+
+    - name: The servers' images
+      ansible.builtin.debug:
+        msg: "{{ pins.stdout_lines | default(['check mode: not read']) }}"
+
+    - name: "Serving profile: the stream to zero (Debezium by its operator's stop annotation, then the stream's operators, then Kafka's entity operator and broker)"
+      ansible.builtin.shell:
+        cmd: |
+          k() { /usr/local/bin/k3s kubectl "$@"; }
+          ns={{ data_namespace }}; dbz={{ stream_debezium_server }}; kafka={{ stream_kafka_cluster }}
+          k get namespace $ns >/dev/null 2>&1 || { echo "no $ns namespace"; exit 0; }
+          changed=0
+          # 0. Argo CD must hold the Applications that ignore what this step sets, or its self-heal would undo it
+          end=$(( $(date +%s) + {{ data_ready_timeout_s }} ))
+          for a in {{ stream_operator_namespaces | join(' ') }} {{ data_namespace }}; do
+            until [ -n "$(k get application $a -n argocd -o jsonpath='{.spec.ignoreDifferences}' 2>/dev/null)" ]; do
+              [ "$(date +%s)" -ge "$end" ] && { echo "Argo CD's $a does not ignore what a serving session sets yet"; exit 1; }
+              sleep 10
+            done
+          done
+          echo "Argo CD: the stream's Applications ignore its replicas and Debezium's stop annotation"
+          # 1. Debezium, while its operator runs: the operator scales the server to 0 (its offsets flushed as it stops)
+          if k get debeziumserver $dbz -n $ns >/dev/null 2>&1; then
+            if [ "$(k get debeziumserver $dbz -n $ns -o jsonpath='{.metadata.annotations.debezium\.io/stop}')" != true ]; then
+              k scale deployment --all -n debezium-operator --replicas=1 >/dev/null
+              k wait --for=condition=Available deployment --all -n debezium-operator --timeout=180s >/dev/null
+              k annotate debeziumserver $dbz -n $ns debezium.io/stop=true --overwrite >/dev/null; changed=1
+            fi
+            end=$(( $(date +%s) + 180 ))
+            until [ "$(k get deployment $dbz -n $ns -o jsonpath='{.spec.replicas}' 2>/dev/null || echo 0)" = 0 ] && \
+                  [ -z "$(k get pods -n $ns --no-headers 2>/dev/null | grep "^$dbz-")" ]; do
+              [ "$(date +%s)" -ge "$end" ] && { echo "Debezium not stopped after 180 s"; exit 1; }
+              sleep 5
+            done
+            echo "debezium $dbz: stopped (debezium.io/stop=true), 0 pods"
+          fi
+          # 2. the stream's operators
+          for n in {{ stream_operator_namespaces | join(' ') }}; do
+            k get namespace $n >/dev/null 2>&1 || continue
+            if [ -n "$(k get deployments -n $n -o jsonpath='{range .items[?(@.spec.replicas>0)]}{.metadata.name}{end}')" ]; then
+              k scale deployment --all -n $n --replicas=0 >/dev/null; changed=1
+            fi
+            k wait --for=delete pod --all -n $n --timeout=180s >/dev/null 2>&1 || true
+            echo "$n: $(k get pods -n $n --no-headers 2>/dev/null | wc -l) pods"
+          done
+          # 3. Kafka, with Strimzi's operator down: nothing recreates its entity operator or its broker
+          if [ -n "$(k get deployments -n $ns -l strimzi.io/cluster=$kafka -o jsonpath='{range .items[?(@.spec.replicas>0)]}{.metadata.name}{end}')" ]; then
+            k scale deployment -n $ns -l strimzi.io/cluster=$kafka --replicas=0 >/dev/null; changed=1
+          fi
+          if [ -n "$(k get pods -n $ns -l strimzi.io/cluster=$kafka,strimzi.io/pool-name -o name)" ]; then
+            k delete pod -n $ns -l strimzi.io/cluster=$kafka,strimzi.io/pool-name --wait=true --timeout=180s >/dev/null; changed=1
+          fi
+          k wait --for=delete pod -n $ns -l strimzi.io/cluster=$kafka --timeout=180s >/dev/null 2>&1 || true
+          left=$(k get pods -n $ns -l strimzi.io/cluster=$kafka --no-headers 2>/dev/null; k get pods -n $ns --no-headers 2>/dev/null | grep "^$dbz-")
+          [ -n "$left" ] && { echo "$left"; echo "the stream still has pods"; exit 1; }
+          echo "kafka $kafka: 0 pods (its operator down)"
+          echo "changed=$changed"
+      register: stream_stop
+      changed_when: "'changed=1' in stream_stop.stdout"
+      become: true
+      when: not ansible_check_mode and profile == 'serving'
+
+    - name: "Full profile: the stream back if a serving session stopped it (the operators to 1, Debezium's stop annotation removed), then its pods waited for"
+      ansible.builtin.shell:
+        cmd: |
+          k() { /usr/local/bin/k3s kubectl "$@"; }
+          ns={{ data_namespace }}; dbz={{ stream_debezium_server }}; kafka={{ stream_kafka_cluster }}
+          k get namespace $ns >/dev/null 2>&1 || { echo "no $ns namespace"; exit 0; }
+          changed=0
+          for n in {{ stream_operator_namespaces | join(' ') }}; do
+            k get namespace $n >/dev/null 2>&1 || continue
+            if [ -n "$(k get deployments -n $n -o jsonpath='{range .items[?(@.spec.replicas==0)]}{.metadata.name}{end}')" ]; then
+              k scale deployment --all -n $n --replicas=1 >/dev/null; changed=1
+            fi
+          done
+          if [ "$(k get debeziumserver $dbz -n $ns -o jsonpath='{.metadata.annotations.debezium\.io/stop}' 2>/dev/null)" = true ]; then
+            k wait --for=condition=Available deployment --all -n debezium-operator --timeout=180s >/dev/null
+            k annotate debeziumserver $dbz -n $ns debezium.io/stop- >/dev/null; changed=1
+          fi
+          [ "$changed" = 0 ] && { echo "the stream was not stopped"; echo "changed=0"; exit 0; }
+          # Strimzi's pod set controller recreates the broker; its Kafka reconcile restores the entity operator (scaled here too)
+          end=$(( $(date +%s) + {{ data_ready_timeout_s }} ))
+          until [ -n "$(k get pods -n $ns -l strimzi.io/cluster=$kafka,strimzi.io/pool-name -o name 2>/dev/null)" ]; do
+            [ "$(date +%s)" -ge "$end" ] && { echo "no Kafka broker pod after {{ data_ready_timeout_s }} s"; exit 1; }
+            sleep 10
+          done
+          k scale deployment -n $ns -l strimzi.io/cluster=$kafka --replicas=1 >/dev/null
+          until [ "$(k get deployment $dbz -n $ns -o jsonpath='{.spec.replicas}' 2>/dev/null)" = 1 ]; do
+            [ "$(date +%s)" -ge "$end" ] && { echo "Debezium not back after {{ data_ready_timeout_s }} s"; exit 1; }
+            sleep 10
+          done
+          echo "the stream back: its operators at 1, Kafka's broker recreated, Debezium's stop annotation removed"
+          echo "changed=1"
+      register: stream_back
+      changed_when: "'changed=1' in stream_back.stdout"
+      become: true
+      when: not ansible_check_mode and profile == 'full'
+
+    - name: The stream
+      ansible.builtin.debug:
+        msg: "{{ (stream_stop.stdout_lines if profile == 'serving' else stream_back.stdout_lines) | default(['check mode: not run']) }}"
+
     - name: Wait for the data path's long-running pods to be Ready (none of a Job or a Spark run); the kubeconfig is already on the laptop, so a missing Secret can be fixed meanwhile
       ansible.builtin.shell:
         cmd: |
@@ -88,13 +223,24 @@
       ansible.builtin.debug:
         msg: "{{ data_pods.stdout_lines | default(['check mode: not read']) }}"
 
-    - name: Reserve the AI team's GPU in Kubernetes (a placeholder pod on device minor {{ gpu_reserve_minor }}), recreated until it holds that card
+    - name: Reserve the AI team's GPU in Kubernetes (a placeholder pod on device minor {{ gpu_reserve_minor }}, a Kueue workload of the LocalQueue {{ gpu_reserve_queue }}), recreated until it holds that card
       ansible.builtin.shell:
         cmd: |
           k() { /usr/local/bin/k3s kubectl "$@"; }
           ns={{ gpu_reserve_namespace }}; pod=ai-team-docker-gpu0; want=/dev/nvidia{{ gpu_reserve_minor }}
           k get namespace $ns >/dev/null 2>&1 || k create namespace $ns >/dev/null
+          # Kueue's pod webhook refuses every new pod until its controller is back after a restart
+          # ("no endpoints available for service kueue-webhook-service", 2026-11-24), so wait for it first.
+          if k get namespace kueue-system >/dev/null 2>&1; then
+            k -n kueue-system wait --for=condition=Available deployment --all --timeout=300s >/dev/null
+          fi
           for try in 1 2 3 4 5 6; do
+            # one made before 3a carries no queue label, so Kueue would not count it (docs/specs/serving.md#lab-down-and-lab-up)
+            if k get pod $pod -n $ns >/dev/null 2>&1 && \
+               [ "$(k get pod $pod -n $ns -o jsonpath='{.metadata.labels.kueue\.x-k8s\.io/queue-name}')" != "{{ gpu_reserve_queue }}" ]; then
+              echo "try $try: $pod is not a {{ gpu_reserve_queue }} workload; recreating it"
+              k delete pod $pod -n $ns --wait=true >/dev/null
+            fi
             if k get pod $pod -n $ns >/dev/null 2>&1; then
               k wait --for=condition=Ready pod/$pod -n $ns --timeout=90s >/dev/null 2>&1 || true
               if k exec $pod -n $ns -- test -e $want 2>/dev/null; then
@@ -106,7 +252,7 @@
             k apply -f - >/dev/null <<EOF
           apiVersion: v1
           kind: Pod
-          metadata: {name: $pod, namespace: $ns, labels: {lab/role: gpu-reserve}}
+          metadata: {name: $pod, namespace: $ns, labels: {lab/role: gpu-reserve, kueue.x-k8s.io/queue-name: {{ gpu_reserve_queue }}}}
           spec:
             runtimeClassName: nvidia
             restartPolicy: Always
