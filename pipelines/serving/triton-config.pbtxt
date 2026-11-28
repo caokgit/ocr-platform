@@ -1,0 +1,17 @@
+# One model of the detector's repository (docs/specs/serving.md#decisions, row 3), rendered by sync_champion.py publish.
+# Batch 1 and fixed shapes, as exported; the folder <version> is the MLflow version of region-detector.
+name: "$name"
+platform: "$platform"
+max_batch_size: 0
+input [ { name: "$input_name" data_type: TYPE_FP32 dims: [ $input_dims ] } ]
+output [ { name: "$output_name" data_type: TYPE_FP32 dims: [ $output_dims ] } ]
+instance_group [ { count: 1 kind: KIND_GPU } ]
+version_policy: { latest: { num_versions: 1 } }
+parameters [
+  { key: "mlflow_version" value: { string_value: "$version" } },
+  { key: "weights_sha256" value: { string_value: "$weights_sha256" } },
+  { key: "precision" value: { string_value: "$precision" } },
+  { key: "commit" value: { string_value: "$commit" } },
+  { key: "tensorrt_version" value: { string_value: "$tensorrt_version" } },
+  { key: "metadata" value: { string_value: "$metadata" } }
+]

@@ -275,6 +275,9 @@ box-reached
 ```
 
 Check: `rasdial.exe` with no argument lists `<office-vpn>` when on, `No connections` when off.
+If you see `git push` fail with `Couldn't connect to server` right after `vpn_off`: the routes need a few seconds; wait
+until `curl -s -o /dev/null -w '%{http_code}' https://github.com` prints `200` (2026-11-24: five seconds), then push
+([row](../known-failure-modes.md)).
 If you see `Remote Access error 645 - There was an internal authentication error`: `rasdial "<office-vpn>"` was run
 without a user name and password; it cannot use the sign-in saved by Windows' Settings app, nor the one saved by its
 classic dial dialog (`rasphone -d`), both tried on 2026-11-15; give them from the file ([row](../known-failure-modes.md)).

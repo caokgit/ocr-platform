@@ -53,6 +53,12 @@ spec:
         inherit: true
         connectionLimit: -1
         passwordSecret: {name: lab-pg-mlflow}
+      - name: litellm                      # the gateway's keys, budgets and spend log (docs/specs/serving.md, row 12)
+        ensure: present
+        login: true
+        inherit: true
+        connectionLimit: -1
+        passwordSecret: {name: lab-pg-litellm}
 ---
 apiVersion: postgresql.cnpg.io/v1
 kind: Database
@@ -97,6 +103,17 @@ spec:
   cluster: {name: lab-pg}
   name: mlflow
   owner: mlflow
+---
+# The gateway's database (docs/specs/serving.md#decisions, row 12): LiteLLM's virtual keys, budgets and spend log.
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: litellm
+  namespace: lab-data
+spec:
+  cluster: {name: lab-pg}
+  name: litellm
+  owner: litellm
 ---
 # Debezium reads this publication; FOR ALL TABLES in live is exactly the mirrored tables and lab_meta.
 apiVersion: postgresql.cnpg.io/v1

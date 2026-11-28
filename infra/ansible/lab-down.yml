@@ -61,6 +61,28 @@
       ansible.builtin.debug:
         msg: "{{ quiesce.stdout_lines | default(['k3s not running']) }}"
 
+    - name: Scale the servers to zero (Triton first, then vLLM, decision 7's order), so none starts ahead of the reservation placeholder at the next lab-up
+      ansible.builtin.shell:
+        cmd: |
+          k() { /usr/local/bin/k3s kubectl "$@"; }
+          ns={{ serve_namespace }}
+          k get namespace $ns >/dev/null 2>&1 || { echo "no {{ serve_namespace }} namespace"; exit 0; }
+          up=$(k get deployments -n $ns -o jsonpath='{range .items[?(@.spec.replicas>0)]}{.metadata.name}{"\n"}{end}')
+          [ -z "$up" ] && { echo "no server up"; exit 0; }
+          for d in triton $(echo "$up" | grep -vx triton); do
+            echo "$up" | grep -qx "$d" || continue
+            k scale deployment/$d -n $ns --replicas=0 && k wait --for=delete pod -l app=$d -n $ns --timeout=120s || true
+          done
+          k get deployments -n $ns --no-headers
+      register: serve_stop
+      changed_when: "'no server up' not in serve_stop.stdout and 'no lab-serve' not in serve_stop.stdout"
+      become: true
+      when: k3s_state.stdout == 'active'
+
+    - name: Servers stopped
+      ansible.builtin.debug:
+        msg: "{{ serve_stop.stdout_lines | default(['k3s not running']) }}"
+
     - name: Stop the running training workflows (their train pod ends its MLflow run as KILLED) and wait for their pods
       ansible.builtin.shell:
         cmd: |
@@ -119,13 +141,19 @@
         state: stopped
       become: true
 
+    - name: Unmount k3s's database folder (the NVMe's)
+      ansible.builtin.systemd_service:
+        name: mnt-data-k3s-server-db.mount
+        state: stopped
+      become: true
+
     - name: Read what runs now
       ansible.builtin.shell:
         cmd: |
           echo "k3s processes: $(pgrep -c -f '^/usr/local/bin/k3s' || true)"
           echo "lab containers: $(pgrep -fc '{{ k3s_data_dir }}/data/[^/]*/bin/containerd-shim' || true)"
           findmnt -n /var/lib/kubelet >/dev/null && echo "/var/lib/kubelet: mounted" || echo "/var/lib/kubelet: not mounted"
-          echo "lab mounts: $(findmnt -rn -o TARGET | grep -cE '^/run/k3s|^/var/lib/kubelet' || true)"
+          echo "lab mounts: $(findmnt -rn -o TARGET | grep -cE '^/run/k3s|^/var/lib/kubelet|^{{ k3s_data_dir }}/server/db' || true)"
           echo "pod network spaces: $(ls /run/netns 2>/dev/null | grep -c '^cni-' || true)"
           echo "lab network links: $(ip -br link | grep -cE '^(cni0|flannel)' || true)"
           echo "lab iptables rules: $( { iptables-save; ip6tables-save; } | grep -ciE 'KUBE-|CNI-|FLANNEL' || true)"

@@ -38,5 +38,6 @@ metadata:
 spec:
   limits:
     - type: Container
-      default: {memory: 256Mi}
-      defaultRequest: {memory: 128Mi}
+      # 256Mi held 231 MiB of heap: the JVM re-read its files from the spinning disk until OOMKilled (2026-11-24)
+      default: {memory: 512Mi}
+      defaultRequest: {memory: 256Mi}

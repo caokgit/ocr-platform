@@ -405,6 +405,40 @@ Check: k3s's two TCP ports closed to the VPN, the AI team's SSH open, and `kubec
 tunnel. If you see `True` for 6443: the lab's ufw rules are not first; rerun `bootstrap.yml` (2026-10-30, before
 the fix: a rule already on the box let it in, [row](../known-failure-modes.md)).
 
+### 9. k3s's database on the NVMe (once per box, since 2026-11-25)
+
+Why: k3s keeps its cluster state in SQLite under `/mnt/data/k3s/server/db`, on the spinning disk; when other writes
+saturate that disk, a commit stalls until k3s exits, which kills a starting GPU pod (four times on 2026-11-24 and 25,
+incident). Only that
+folder moves to the NVMe, bind-mounted back at its path, as the kubelet's folder is
+([spec, row 1](../specs/gpu-box-platform.md#decisions)). With the lab **down**, then `lab-up`:
+
+```bash
+.venv/bin/ansible-playbook infra/ansible/bootstrap.yml --tags db-nvme --check --diff | python3 tools/mask.py
+.venv/bin/ansible-playbook infra/ansible/bootstrap.yml --tags db-nvme | python3 tools/mask.py
+.venv/bin/ansible-playbook infra/ansible/lab-up.yml | python3 tools/mask.py
+ssh -F .scratch_ssh/config $BOX 'findmnt -n -o SOURCE,TARGET /mnt/data/k3s/server/db; df -h / | tail -1' 2>&1 | python3 tools/mask.py
+```
+
+Output (REAL, 2026-11-25 06:25 to 06:31, home with the VPN on; trimmed):
+
+```text
+TASK [Move k3s's database folder to the NVMe once, with k3s stopped (the old files kept as server/db-before-nvme)]
+        "moved: 91M on the NVMe, the files' sha256 equal; the old ones in server/db-before-nvme"
+TASK [The bind mount of k3s's database folder, and k3s's need for it]   changed: 2 new files
+TASK [k3s's database folder is the bind mount from the NVMe (O12)]      ok
+/dev/nvme0n1p5[/var/lib/lab-k3s-db] /mnt/data/k3s/server/db
+/dev/nvme0n1p5  433G  401G  9.6G  98% /
+```
+
+Check: the mount's source is the NVMe; the cluster's state came back (Applications `Synced`, the placeholder on the reserved card);
+a rerun prints `already on the NVMe`. The old files stay in `server/db-before-nvme` (91 MB, inside the data dir, gone
+at teardown). `--check` skips the move (a shell task); it refuses while k3s runs.
+If you see `/bin/sh: 1: set: Illegal option -o pipefail`: the task ran in dash; it sets `executable: /bin/bash`
+(2026-11-25).
+Roll back: `lab-down` (it unmounts the folder), copy `/var/lib/lab-k3s-db/` back into `/mnt/data/k3s/server/db/`,
+remove the unit and the drop-in `db-mount.conf`, `daemon-reload`.
+
 ## Roll back
 
 Before step 3: nothing to undo. After it: [teardown](../specs/gpu-box-platform.md#teardown), run with the

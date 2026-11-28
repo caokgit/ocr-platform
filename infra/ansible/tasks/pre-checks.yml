@@ -20,7 +20,7 @@
     v: "{{ dict(pre.stdout_lines | select('match', '^[a-z_]+=') | map('split', '=')) }}"
   ansible.builtin.assert:
     that:
-      - v.mem_available_mib | int >= min_mem_available_mib
+      - v.mem_available_mib | int >= (mem_floor_mib | default(min_mem_available_mib)) | int
       - v.root_free_gb | int >= min_root_free_gb
       - v.data_free_gb | int >= min_data_free_gb
       - v.ports_in_use | int == 0 or (k3s_running | default(false))

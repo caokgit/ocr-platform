@@ -10,7 +10,7 @@ flowchart LR
     data["Versioned data<br/>CDC into Iceberg"]:::built
     train["Training<br/>jobs, GPU queue, MLflow"]:::built
     gate["Promotion gate<br/>frozen test set"]:::built
-    serve["Serving<br/>Triton, vLLM, one gateway"]:::planned
+    serve["Serving<br/>Triton, vLLM, one gateway"]:::built
     rag["Retrieval<br/>pgvector"]:::planned
     obs["Observability<br/>SLOs, alerts, drills"]:::planned
     data --> train --> gate --> serve --> obs
@@ -21,7 +21,8 @@ flowchart LR
   style base fill:none,stroke:#047857,stroke-width:2px
 ```
 
-Green is built and checked; grey is planned, and each part is published here when its acceptance checks pass.
+Green is built and checked; grey is designed and was not built: the lab closed on 2026-11-28, after the serving
+phase ([why](#the-roadmap)).
 
 - **The system:** an OCR service that reads the garment specification documents a garment manufacturer, my team's
   client, receives from its brand customers, and pre-fills the client's own template for a person to confirm
@@ -30,10 +31,11 @@ Green is built and checked; grey is planned, and each part is published here whe
   build and run the OCR service that calls the models.
 - **Where it runs:** one Ubuntu machine with two RTX 3060 GPUs, shared with the AI team, on the client's real data.
 - **Built:** the GPU cluster, run by GitOps; the versioned data path; the training platform, where one command
-  trains the detector, a queue holds the GPU and a gate judges the result; and [the same platform on AWS](#the-aws-track),
-  proven without an AWS account.
-- **Next:** serving, retrieval and observability, designed as one platform with the rest in
-  [the concept design](docs/specs/ml-platform.md) ([the roadmap](#the-roadmap)).
+  trains the detector, a queue holds the GPU and a gate judges the result; model serving, with the detector on
+  Triton and every LLM call through one gateway; and [the same platform on AWS](#the-aws-track), proven without an AWS
+  account.
+- **Closed:** the lab ran from 2026-10-30 to 2026-11-28 and the machine went back to its state before it. Retrieval
+  and observability stay designed in [the concept design](docs/specs/ml-platform.md), not built ([the roadmap](#the-roadmap)).
 
 I am a cloud, DevOps and data platform engineer at the same company. I built and run this lab, and every step is
 checked against acceptance criteria with real output.
@@ -68,14 +70,14 @@ are in [the design](docs/design.md#outcomes); how each layer of the platform rea
 | # | Outcome | Solves | Phase | Status |
 |---|---|---|---|---|
 | T1 | Reproducible detector training: the production weights' mAP@50-95 on the test split reproduced within 0.02 (mAP@50 within 0.01); a rerun within 0.005 | P1 | 2b | **Not met as written:** reruns equal to four decimals; the recipe without the test documents scores 0.846 against production's 0.957, because production's own scores on this data are near training scores ([why](#phase-2b-the-training-platform)), 2026-11-15 |
-| T2 | Gold sets and a scoreboard: a test split frozen by document, a human gold set, one table of every model version's scores, each with its interval | P2 | 2a, 2b | **Done for the detector:** the test split (26 of 132 documents, 341 pages) and the gold set (200 human picks), 2026-11-01; the scoreboard of every detector version with its intervals, 2026-11-15. The VLM's rows come with 3a |
-| T3 | Fewer GPT calls: a self-hosted vision-language model behind the gateway answers a share of the elements at equal top-1 on the gold set | P5 | 3a | Planned |
-| T4 | Versioned datasets from a CDC path: a replayed edit in the lakehouse within 60 s with no polling; a gate report rebuilt from the gold set's version | P4 | 2a, 3a | **Half done:** the slowest of 10 edits in 31.7 s, nothing polling (2026-11-01) |
-| T5 | GPU serving with measured trade-offs: accuracy, latency and throughput per precision (FP32, FP16, INT8), against today's CPU; against FP32, at most 0.005 of mAP@50 and recall lost at FP16, 0.02 at INT8 | P6 | 3a | Planned |
-| T6 | Serving and GPU observability: SLOs for serving and training, each alert proven by a drill | P9 | 3c | Planned |
-| T7 | One gate and full lineage: a deliberately worse model and a worse prompt both blocked; every output names its weights, prompt and deployment | P3 | 2b, 3a | **Half done:** a deliberately worse detector blocked by the gate (0.787 against 0.957); every version names its run, dataset id, commit and image digest, 2026-11-15. A worse prompt comes with 3a |
-| T8 | Self-service training and serving: one command per task for an AI engineer; a second GPU job waits in its queue within its quota | P7 | 2b, 3a | **Half done:** training is one `argo submit` from a restricted identity; a second job waits in the queue, 2026-11-15. Serving comes with 3a |
-| T9 | Past picks reused by retrieval: the nearest human-picked crops as context, measured by recall@k, latency and the effect on top-1 | P8 | 3b | Planned |
+| T2 | Gold sets and a scoreboard: a test split frozen by document, a human gold set, one table of every model version's scores, each with its interval | P2 | 2a, 2b | **Done:** the test split (26 of 132 documents, 341 pages) and the gold set (200 human picks), 2026-11-01; the scoreboard of every detector version with its intervals, 2026-11-15; every route's gate report on the gold set's 130 real choices, GPT's and the VLM's, 2026-11-25 |
+| T3 | Fewer GPT calls: a self-hosted vision-language model behind the gateway answers a share of the elements at equal top-1 on the gold set | P5 | 3a | **Not yet:** a 4B VLM answered 122 of the 130 real choices itself, at top-1 0.53 against GPT's 0.56, and the lower end of its interval fell below the margin measured from GPT's own noise, so the step stays on GPT (2026-11-25, [why](#phase-3a-model-serving)) |
+| T4 | Versioned datasets from a CDC path: a replayed edit in the lakehouse within 60 s with no polling; a gate report rebuilt from the gold set's version | P4 | 2a, 3a | **Done:** the slowest of 10 edits in 31.7 s, nothing polling (2026-11-01); every gate report rebuilt from its stored answers to an equal hash (2026-11-25) |
+| T5 | GPU serving with measured trade-offs: accuracy, latency and throughput per precision (FP32, FP16, INT8), against today's CPU; against FP32, at most 0.005 of mAP@50-95 and recall lost at FP16, 0.02 at INT8 | P6 | 3a | **Met:** on Triton, FP16 lost 0.0001 of mAP@50-95 and INT8 0.0157, both within their limits; p50 16.0 ms a page at FP16 against 28.8 ms on today's CPU, measured the same way (2026-11-24) |
+| T6 | Serving and GPU observability: SLOs for serving and training, each alert proven by a drill | P9 | 3c | Not built: the lab closed after 3a |
+| T7 | One gate and full lineage: a deliberately worse model and a worse prompt both blocked; every output names its weights, prompt and deployment | P3 | 2b, 3a | **Done:** a deliberately worse detector blocked by the gate (0.787 against 0.957), 2026-11-15; a prompt with neither element code nor name blocked (0.385, chance 0.364), and a route that failed its gate refused with the route table unchanged, 2026-11-25; every version names its run, dataset id, commit and image digest, every gateway answer its prompt hash and deployment |
+| T8 | Self-service training and serving: one command per task for an AI engineer; a second GPU job waits in its queue within its quota | P7 | 2b, 3a | **Mostly done:** training is one `argo submit` from a restricted identity, and a second job waits in the queue (2026-11-15); calling a model is one URL with a key per caller, each limited to its models, a budget and a rate, every call logged by key and deployment (2026-11-24). Not run before the lab closed: a training queued while both servers run |
+| T9 | Past picks reused by retrieval: the nearest human-picked crops as context, measured by recall@k, latency and the effect on top-1 | P8 | 3b | Not built: the lab closed after 3a |
 
 ## For a reviewer: each skill and where it is proven
 
@@ -90,13 +92,14 @@ Five minutes, one row per skill; every row links its proof, most of them a comma
 | Autoscaling: HPA, KEDA, Karpenter with spot | [HPA](docs/runbooks/aws-track.md#41-hpa-under-load-c10), [KEDA](docs/runbooks/aws-track.md#42-keda-on-an-sqs-queue-c11), [Karpenter](docs/runbooks/aws-track.md#43-karpenter-on-kwok-spot-first-a-reclaim-consolidation-c12) | 1 to 5 pods in 40 s (decided at 33 s) at 899 req/s, p95 106 ms, 0 failed of 211,658; 0 to 5 workers in 31 s; a spot reclaim with 11 of 12 ready |
 | Cost: pricing models and the bill | [The estimate](docs/aws-cost-estimate.md) | 958, 654 and 576 USD a month: on-demand, spot, spot plus commitments |
 | An ML training platform on shared GPUs (Argo Workflows, Kueue, MLflow) | [The training platform spec](docs/specs/training-platform.md), [its acceptance](docs/runbooks/training-platform.md#verify-end-to-end), [the gate](docs/notes/promotion-gate.md) | One `argo submit`; a second job held by Kueue until the first ended; a 5-epoch model blocked at 0.787 against 0.957; a rerun equal to four decimals; the lab off the AI team's GPU |
+| Model serving (NVIDIA Triton, TensorRT, vLLM, an OpenAI-compatible gateway) | [The serving spec](docs/specs/serving.md), [its acceptance as run](docs/specs/serving.md#acceptance), [the runbook](docs/runbooks/serving.md) | FP16 at 0.0001 of mAP@50-95 lost, p50 16.0 ms a page against 28.8 ms on CPU; one gateway URL with a key per caller; a 4B VLM judged "not yet" against GPT by a rule fixed before the run |
 | Databases: restore, failover, major upgrade | [PITR](docs/runbooks/aws-track.md#51-point-in-time-restore-c15), [failover](docs/runbooks/aws-track.md#52-failover-c14), [PG 16 to 17](docs/runbooks/aws-track.md#53-major-upgrade-by-logical-replication-c13) | RTO 79 s (restored to 3 s before a DELETE), RPO bounded at 60 s by the WAL archive; 30.5 s failover gap; 9.5 s upgrade cutover with zero data lost (checksums equal) |
 | Git flow and CI | [Workflows, rulesets, CODEOWNERS](.github/), [a pull request](https://github.com/caokgit/ocr-platform/pull/1), [a release](https://github.com/caokgit/ocr-platform/releases/tag/v0.3.0) | CI caught two real faults on the first push; both fixed through PR #1 |
 | Observability and releases | [An alert finds a bad release](docs/runbooks/aws-track.md#61-an-alert-finds-a-bad-release-c16), [canary](docs/runbooks/aws-track.md#62-canary-with-analysis-c17) | Alert in 1 min 58 s, failures traced in Loki; a faulty build aborted in 37 s |
 
 ## Built so far
 
-Three phases on the shared machine, each closed by its acceptance checks, with what did not pass said so. Every number below comes from a run, with its
+Four phases on the shared machine, each closed by its acceptance checks, with what did not pass said so. Every number below comes from a run, with its
 output in the runbooks.
 
 ### Phase 1: GPU Kubernetes beside the AI team's work
@@ -168,6 +171,39 @@ flowchart LR
 | The shared machine protected | Each training checks its card's free memory and refuses below the floor; the AI team's Docker unchanged; the lab 6.8 GiB of RAM idle, 13.2 GiB while training; `lab-down` mid-training in 39 s, the run marked `KILLED` |
 
 
+### Phase 3a: model serving
+
+**Nothing is served before it is measured against today's system, and no route changes in the gateway without a gate
+report that passed** (acceptance F0 to F20, [the table as run](docs/specs/serving.md#acceptance): 17 met, 4 in part,
+none failed; the four needed vLLM, both servers or the full lab started with memory to spare beside other work
+on the machine, and the lab closed first;
+[the review](docs/phases/phase-3a-serving.md)).
+
+```mermaid
+flowchart LR
+  ch["@champion<br/>in MLflow"] --> bld["engine build<br/>ONNX, TensorRT plans"] --> tri["Triton<br/>FP32, FP16, INT8"]
+  cl(["the OCR's calls<br/>a key each"]) --> gw["Gateway<br/>OpenAI-compatible"]
+  cl --> tri
+  gw --> vl["vLLM<br/>4B VLM, FP8"]
+  gw -->|"fallback"| gpt["GPT"]
+  gate{"gold-set gate<br/>130 real choices"} -.->|"routes, only<br/>after a pass"| gw
+```
+
+| Result | Measured |
+|---|---|
+| **T5, the detector on GPU** | Four variants of the production weights on Triton 26.10, each version folder named by its MLflow version. Against ONNX FP32: FP16 lost 0.0001 of mAP@50-95 and 0.0017 of recall, INT8 0.0157 and 0.0068, both within their limits. p50 16.0 ms a page at FP16 (15.5 to 17.5 across the variants) against 28.8 ms on today's CPU at 2 threads, measured the same way; 136.4 pages/s with 4 clients against 34.4; Triton's own compute 1.5 ms a page at FP16 and INT8 |
+| One gateway, a key per caller | GPT and vLLM behind one OpenAI-compatible URL; each key limited to its models, a budget and a rate; every call in the spend log by key and deployment; the gateway's image pinned by digest with a verified signature |
+| **T3, measured "not yet"** | Qwen3-VL-4B (FP8) on vLLM in 0.70 of one RTX 3060: 122 of the 130 real choices answered by the VLM (8 too long for its cache went to GPT), top-1 0.53 and 0.52 (two cache precisions) against GPT's 0.56, at 1.8 to 2.0 s a call against GPT's 4.8 s. The margin came from GPT's own noise: two GPT runs scored 0.546 and 0.569, and m3 = 0.076 is the wide end of the 95% interval of their difference, fixed before the VLM was scored; the VLM's lower ends fell below it |
+| **T4 and T7, the judgement rebuilt and gated** | Every report stores its answers and rebuilds to an equal hash; the VLM at temperature 0 repeated 121 of its 122 first answers. A prompt with neither element code nor name was blocked (0.385); a route that failed its gate was refused, the route table unchanged |
+| The shared machine protected | The servers start in a fixed order on one card each, a placeholder holding the AI team's card; each start refuses below a measured memory floor. A slim lab for serving held 5,751 MiB of RAM at rest against 7,356 |
+
+The four checks left needed vLLM alone, both servers, or the full lab started with memory to spare. From 2026-11-24
+to 2026-11-28 every start met other work on the shared machine holding a card or the RAM, and the lab's floors refused
+it; the one exception, an image pull on 2026-11-26 that pushed the AI team's work into swap until a watcher stopped it,
+is now prevented by pinning the servers' images. On 2026-11-28 I closed the lab: the runs' work (MLflow's runs and
+registry, every model variant, 239 MB) copied off, the machine returned to its state before the lab
+([the teardown](docs/runbooks/gpu-box-teardown.md)).
+
 ## The architecture
 
 **Three owners, no overlap: Ansible owns the machine's operating system, Argo CD owns the cluster's services from Git,
@@ -186,9 +222,9 @@ flowchart LR
     docker["The AI team's Docker<br/>untouched"]
     subgraph k3s["k3s, only during a session"]
       argo["Argo CD"]
-      svc["GPU Operator<br/>the data path<br/>Argo Workflows, Kueue, MLflow"]
+      svc["GPU Operator<br/>the data path<br/>Argo Workflows, Kueue, MLflow<br/>Triton, vLLM, the gateway"]
       runs["On-demand runs"]
-      jobs["Training jobs<br/>GPU 1; GPU 0 reserved"]
+      jobs["Training and serving<br/>one card each; one reserved"]
     end
   end
   ans -->|"ssh: install,<br/>lab-up, lab-down"| k3s
@@ -243,6 +279,7 @@ flowchart LR
 | Infrastructure and GitOps | [Ansible playbooks](infra/ansible/), k3s, [Argo CD applications](infra/argocd/); operators running stateful services (Postgres, Kafka, Debezium, Spark) |
 | Data platform | CDC into a lakehouse with versioned tables ([pipelines](pipelines/)); datasets named by version |
 | Training platform | [One job template](pipelines/detector/), a GPU queue, MLflow's registry, a gate with a measured margin |
+| Model serving | [The engine build and Triton](pipelines/serving/), [the gateway and the gold-set gate](pipelines/rerank/), [the servers' start order and memory check](infra/scripts/serve.py) |
 | Safe operation on shared hardware | A memory quota, a free-memory floor before each start, a teardown inventory, the AI team's Docker checked unchanged |
 | Operations discipline | Acceptance checks, [runbooks](docs/runbooks/README.md) with real output, failure modes with their fixes |
 | Engineering judgement | Ten [design notes](docs/notes/README.md), each a question the lab settled with real values |
@@ -262,21 +299,25 @@ internal addresses masked, and the AI team's firewall rules elided; everything e
 
 ## The roadmap
 
-Phases 1, 2a and 2b and the AWS track are built, with the evidence above. The design of the whole platform is published
-before the rest is built: [the concept design](docs/specs/ml-platform.md) shows its users and their interfaces, every
+Phases 1, 2a, 2b and 3a and the AWS track are built, with the evidence above. The whole platform was designed and
+published before the build: [the concept design](docs/specs/ml-platform.md) shows its users and their interfaces, every
 layer marked built or planned, [the lineage chain](docs/specs/ml-platform.md#the-lineage-chain) from a dataset version
 to each response, and [the plan](docs/specs/ml-platform.md#the-box-plan) for sharing two 12 GB GPUs with the AI team.
-Each phase below is then built on the shared machine and published here when its acceptance checks pass.
 
-| Phase | Builds | Outcomes |
+**The lab closed on 2026-11-28, after phase 3a.** It ran only on a machine shared with the AI team, and other work on
+the machine took the memory 3a's last checks needed in every window tried; the machine went back to its state before the lab,
+by [the teardown inventory](docs/specs/gpu-box-platform.md#teardown), with the runs' work saved. These phases stay
+designed, not built:
+
+| Phase | Would build | Outcomes |
 |---|---|---|
-| 3a, model serving | The detector on NVIDIA Triton: ONNX, then TensorRT FP32, FP16 and INT8, against today's CPU. A small open vision-language model on vLLM, on one RTX 3060. One OpenAI-compatible gateway in front of the GPT deployments and vLLM: models switched by configuration, usage and cost per key, the answering model recorded | T3, T4's second half (a gate report rebuilt from the gold set's version), T5, T7, T8 |
 | 3b, retrieval | Crop and element embeddings in pgvector on the lab's existing Postgres; the nearest human-picked crops retrieved as context for the model (RAG on the OCR's own data) | T9 |
 | 3c, observability and day 2 | GPU metrics (DCGM), Triton and vLLM metrics, the platform's SLOs, GPU use per namespace; drills of a bad model, a full GPU and a stuck queue; an upgrade drill (k3s, the GPU Operator, a Helm rollback) | T6 |
 
-T1 as written needs to know which data trained production: the AI team's record of its split, or pages labelled after
-the copy as a test set production never saw. Extended work, not scheduled: KEDA scaling on Kafka; a student ranker distilled from GPT's scores, grown by active learning; the AWS
-track applied to a real account (`envs/dev` with its S3 state bucket, then the eks overlay).
+Open from what was built: T1 as written needs to know which data trained production; T3 waits for a stronger VLM that
+fits the card, or a shorter prompt; 3a's both-servers checks need a machine with room to spare. Extended work, not
+scheduled: KEDA scaling on Kafka; a student ranker distilled from GPT's scores, grown by active learning; the AWS track
+applied to a real account (`envs/dev` with its S3 state bucket, then the eks overlay).
 
 ## Where to read next
 
@@ -285,14 +326,15 @@ track applied to a real account (`envs/dev` with its S3 state bucket, then the e
 3. [The design notes](docs/notes/README.md): ten engineering questions the lab settled, each with its real values.
 4. [The design](docs/design.md): each outcome's metric, baseline and target, then each decision with its why;
    [the concept design](docs/specs/ml-platform.md) of the whole platform; and the specs,
-   [phase 1's platform](docs/specs/gpu-box-platform.md), [phase 2a's data path](docs/specs/data-path.md) and
-   [phase 2b's training platform](docs/specs/training-platform.md),
+   [phase 1's platform](docs/specs/gpu-box-platform.md), [phase 2a's data path](docs/specs/data-path.md),
+   [phase 2b's training platform](docs/specs/training-platform.md) and [phase 3a's serving](docs/specs/serving.md),
    with their acceptance checks as worded and as run.
 5. [The runbooks](docs/runbooks/README.md): the whole journey, from a fresh laptop to a running lab and back to a
    clean machine, each command with its real output.
-6. The phase reviews, [phase 1](docs/phases/phase-1-gpu-box.md), [phase 2a](docs/phases/phase-2a-data-path.md) and
-   [phase 2b](docs/phases/phase-2b-training-platform.md): each phase's story in one read, and its acceptance tables:
-   [phase 1](docs/runbooks/gpu-box-bootstrap.md#8-acceptance), [phase 2a](docs/runbooks/data-path.md#verify-end-to-end),
-   [phase 2b](docs/runbooks/training-platform.md#verify-end-to-end).
+6. The phase reviews, [phase 1](docs/phases/phase-1-gpu-box.md), [phase 2a](docs/phases/phase-2a-data-path.md),
+   [phase 2b](docs/phases/phase-2b-training-platform.md) and [phase 3a](docs/phases/phase-3a-serving.md): each phase's
+   story in one read, and its acceptance tables: [phase 1](docs/runbooks/gpu-box-bootstrap.md#8-acceptance),
+   [phase 2a](docs/runbooks/data-path.md#verify-end-to-end), [phase 2b](docs/runbooks/training-platform.md#verify-end-to-end),
+   [phase 3a](docs/specs/serving.md#acceptance).
 7. The AWS track: [its spec](docs/specs/aws-track.md), [its review](docs/phases/aws-track.md), [its runbook](docs/runbooks/aws-track.md), [the cost estimate](docs/aws-cost-estimate.md).
 8. [AGENTS.md](AGENTS.md): the rules the work follows.

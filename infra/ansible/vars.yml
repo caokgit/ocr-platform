@@ -4,6 +4,7 @@ k3s_installer_url: https://raw.githubusercontent.com/k3s-io/k3s/v1.36.5%2Bk3s1/i
 k3s_installer_sha256: 46177d4c99440b4c0311b67233823a8e8a2fc09693f6c89af1a7161e152fbfad
 k3s_data_dir: /mnt/data/k3s
 kubelet_data_dir: /mnt/data/k3s-kubelet
+k3s_db_dir: /var/lib/lab-k3s-db      # k3s's database on the NVMe, bind-mounted into the data dir (row 1, O12)
 k3s_manifests_dir: /mnt/data/k3s/server/manifests
 k3s_ranges:                     # pods, Services: k3s's defaults (row 7)
   - 10.42.0.0/16
@@ -28,5 +29,16 @@ ml_namespace: ai-team
 ml_service_namespaces: [argo, kueue-system, mlflow]
 ml_stop_timeout_s: 120
 gpu_reserve_namespace: gpu-reserve
-gpu_reserve_minor: 0                 # the AI team's card (docs/specs/training-platform.md#decisions, row 5)
+gpu_reserve_minor: 1                 # the AI team's card: their heavy work's, GPU 0 until 2026-11-25, GPU 1 since (docs/specs/serving.md#decisions, row 7)
+gpu_reserve_queue: reserve           # its Kueue LocalQueue, so the queue counts the card (docs/specs/serving.md#decisions, row 7)
 gpu_reserve_image: docker.io/library/busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+
+# Serving (docs/specs/serving.md#lab-down-and-lab-up)
+serve_namespace: lab-serve
+
+# A serving session's slim lab: lab-up -e profile=serving keeps the data path's stream at zero (docs/specs/serving.md#decisions, row 19)
+profile: full                        # full | serving
+serving_min_mem_available_mib: 12288 # the slim lab's rest plus both servers' measured peaks plus 2,048, once vLLM's is measured; 12 GiB until then
+stream_operator_namespaces: [strimzi, debezium-operator, spark-operator]   # every Deployment in them to 0, Argo CD ignoring their replicas
+stream_kafka_cluster: lab-kafka      # its entity operator to 0 and its broker pod deleted, once Strimzi's operator is down
+stream_debezium_server: lab-debezium # stopped by its operator's own annotation, debezium.io/stop

@@ -1,0 +1,26 @@
+# Decision 16: ingress to Triton from ai-team only; Triton's pod reaches DNS and the bucket (its init download) and
+# nothing else. In ai-team, the workflow pods gain egress to Triton (added to the detector chart's policy: they union).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: triton, namespace: lab-serve}
+spec:
+  podSelector: {matchLabels: {app: triton}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ai-team}}}]
+      ports: [{port: 8000, protocol: TCP}, {port: 8001, protocol: TCP}, {port: 8002, protocol: TCP}]
+  egress:
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}}]
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: lab-data}}}]
+      ports: [{port: 8333, protocol: TCP}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: serving-clients, namespace: ai-team}
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: lab-serve}}}]
+      ports: [{port: 8000, protocol: TCP}, {port: 8001, protocol: TCP}, {port: 8002, protocol: TCP}]

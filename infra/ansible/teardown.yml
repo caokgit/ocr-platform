@@ -29,6 +29,13 @@
       register: ipsets
       changed_when: "'destroyed: 0' not in ipsets.stdout and 'no ipset tool' not in ipsets.stdout"
 
+    - name: Step 2b, unmount k3s's database folder, so step 3 removes the data dir without a busy mount
+      ansible.builtin.systemd_service:
+        name: mnt-data-k3s-server-db.mount
+        state: stopped
+      become: true
+      failed_when: false
+
     - name: Step 3, k3s's own uninstall (binary, scripts, unit, /etc/rancher/k3s, /run/k3s, /var/lib/kubelet, the data dir)
       ansible.builtin.command:
         cmd: /usr/local/bin/k3s-uninstall.sh
@@ -79,14 +86,16 @@
         state: absent
       loop:
         - /etc/systemd/system/var-lib-kubelet.mount
+        - /etc/systemd/system/mnt-data-k3s-server-db.mount
         - /etc/systemd/system/k3s.service.d
         - "{{ kubelet_data_dir }}"
+        - "{{ k3s_db_dir }}"
       become: true
       register: units
 
     - name: Step 5, systemd forgets them
       ansible.builtin.shell:
-        cmd: systemctl daemon-reload && systemctl reset-failed k3s.service var-lib-kubelet.mount 2>/dev/null; true
+        cmd: systemctl daemon-reload && systemctl reset-failed k3s.service var-lib-kubelet.mount mnt-data-k3s-server-db.mount 2>/dev/null; true
       become: true
       when: units is changed
 
@@ -171,15 +180,10 @@
         path: ~/.ansible
         state: absent
 
-    - name: Step 11, ~/.local, made by the lab's first login (2026-10-23), whole while it holds only wireplumber's state
-      ansible.builtin.shell:
-        cmd: |
-          [ -d ~/.local ] || { echo "absent"; exit 0; }
-          other=$(find ~/.local -mindepth 1 ! -path "$HOME/.local/state" ! -path "$HOME/.local/state/wireplumber*" | wc -l)
-          [ "$other" -eq 0 ] || { echo "kept: $other other entries"; exit 0; }
-          rm -rf ~/.local && echo "removed"
-      register: local_dir
-      changed_when: "'removed' in local_dir.stdout"
+    - name: Step 11, the account's login traces (~/.local, ~/.cache, ~/snap, ~/.sudo_as_admin_successful), removed 60 s after the play's last session, since every login recreates them
+      ansible.builtin.script: ../scripts/remove-login-traces.sh
+      register: login_traces
+      changed_when: true
 
     - name: Step 11, read what else is in ~/.ssh (ssh-copy-id created both it and authorized_keys for the lab, 2026-10-23)
       ansible.builtin.shell:

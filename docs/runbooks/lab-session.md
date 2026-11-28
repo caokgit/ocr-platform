@@ -94,8 +94,72 @@ pod restarted (`RESTARTS ... (50s ago)`) and `Running`, the GPU Operator's CUDA 
 (step 3 lists them). The second run reports `changed=0`.
 If you see the pre-check fail on `mem_available_mib`: the box is busy (it swung from 3 to 26 GiB within a
 day); do not start, try later.
+If you see `Ansible requires blocking IO on stdin/stdout/stderr. Non-blocking file handles detected: <stdin>`: a job
+started in the background from the same shell (a watcher) left stdin non-blocking; run the playbook with `< /dev/null`
+(2026-11-27; [row](../known-failure-modes.md)).
 If you see the box's real name instead of `<box>`: `.scratch_box/mask-words` is missing; the node's name is
 the box's hostname ([row](../known-failure-modes.md), 2026-10-30, names).
+If you see `lab-up` fail at `GPU reservation` with `failed calling webhook "mpod.kb.io" ... no endpoints available`
+less than a minute after k3s started (and `The servers' images` print `missing`): the cluster has not settled yet (pods
+still `Unknown` from before the stop). Wait until Kueue's webhook has an endpoint and no pod reads `Unknown`, then
+rerun the same `lab-up` (2026-11-28: 2 minutes, then the rerun passed: images pinned again, the placeholder on
+`nvidia1` at try 6; [row](../known-failure-modes.md)):
+
+```bash
+until [ -n "$(.toolchain/bin/kubectl get endpoints -n kueue-system kueue-webhook-service -o jsonpath='{.subsets[0].addresses[0].ip}')" ] && \
+  [ "$(.toolchain/bin/kubectl get pods -A --no-headers | grep -c Unknown)" = 0 ]; do sleep 5; done
+```
+
+If you see `UNREACHABLE` on a task after "Start k3s" (or, before the keepalive of 2026-11-26, no output for many
+minutes): read the box (`systemctl is-active k3s`, the pods, the placeholder's `/dev/nvidia<gpu_reserve_minor>`); if all
+is up, the laptop's `ssh` lost its connection, which Ansible's keepalive now ends within about a minute
+([ansible.cfg](../../infra/ansible/ansible.cfg)): run the remaining checks by hand, since a rerun fails the RAM
+pre-check with the lab up (2026-11-26, 29 minutes; [row](../known-failure-modes.md)).
+
+**A serving session: the slim lab** (`-e profile=serving`, [serving, decision 19](../specs/serving.md#decisions)). The
+same playbook keeps the data path's stream at zero: it waits for Argo CD to hold the Applications that ignore what it
+sets, stops Debezium by its operator's `debezium.io/stop` annotation, scales the Strimzi, Debezium and Spark operators
+to 0, then Kafka's entity operator, and deletes Kafka's broker pod (nothing recreates it while Strimzi is down). Every
+`lab-up`, either profile, also pins the images of `lab-serve`'s Deployments in k3s's containerd, so the kubelet's
+clean-up keeps them. The pre-check's floor is `serving_min_mem_available_mib` in [vars.yml](../../infra/ansible/vars.yml):
+
+```bash
+.venv/bin/ansible-playbook infra/ansible/lab-up.yml -e profile=serving | python3 tools/mask.py
+```
+
+Output (REAL, 2026-11-26 15:51 to 15:58, office, after a full lab's session; trimmed):
+
+```text
+TASK [Pass only when the box has room and nothing would clash]
+    "mem_available_mib=21536", "root_free_gb=9", "data_free_gb=139", "gpu 0, 362 MiB, 12288 MiB, 2 %", "gpu 1, 813 MiB, 12288 MiB, 7 %"
+TASK [The servers' images]
+    "missing docker.io/vllm/vllm-openai@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
+    "now pinned ghcr.io/berriai/litellm-non_root@sha256:58f6d7c22857e2a755a3d3aee8d55d1662524a2a29b8035d58eafbbf45d88274",
+    "now pinned nvcr.io/nvidia/tritonserver@sha256:b404f7de5dbeeefe0b17d7d149745a50d0989a25d0d831433b5ba63c716c2fcd"
+TASK [The stream]
+    "Argo CD: the stream's Applications ignore its replicas and Debezium's stop annotation",
+    "debezium lab-debezium: stopped (debezium.io/stop=true), 0 pods",
+    "strimzi: 0 pods", "debezium-operator: 0 pods", "spark-operator: 0 pods",
+    "kafka lab-kafka: 0 pods (its operator down)", "changed=1"
+TASK [The data path's pods]
+    "lab-pg-1                                1/1   Running   12 (5m3s ago)   24d",
+    "seaweedfs-all-in-one-77c848464b-sp8pp   1/1   Running   6 (5m3s ago)    2d3h"
+TASK [GPU reservation]
+    "ai-team-docker-gpu0 holds /dev/nvidia1 (nvidia1 ), try 2"
+box : ok=26   changed=4    unreachable=0    failed=0    skipped=1
+```
+
+Check: `The stream` ends with every piece at 0 pods; `lab-data` lists only `lab-pg` and SeaweedFS; a pinned image reads
+`"pinned": true` in `sudo k3s crictl inspecti <repo@digest>`; two minutes on, the operators' Deployments are still at 0
+(Argo CD did not undo them). The slim lab at rest held 5,751 MiB against the full lab's 7,356. A slim start after a full session starts the stream with k3s and
+stops it about two minutes after the node is Ready; after a slim session it starts at zero.
+**Back to the full lab:** `lab-up` without the profile scales the operators to 1, removes Debezium's annotation and waits
+for Kafka's broker and Debezium before its usual wait (not run before the lab closed on 2026-11-28: the first full `lab-up` after a serving
+session checks it, [F20](../specs/serving.md#acceptance)); Debezium resends from its last flushed offset.
+If you see `missing <image>` under `The servers' images`: first check that it is gone, since the check reads any
+`crictl` failure as missing (2026-11-27 23:01: all three "missing" under memory pressure, yet their manifest blobs
+were in containerd's store and the kubelet's log removed none; [row](../known-failure-modes.md)). If the kubelet did
+delete it, pull it alone ([serving, 3b](serving.md#3-vllm-and-the-gold-set-gate)) before `serve.py up`, which refuses it.
 
 ### 3. Reach the cluster: the tunnel and kubectl
 

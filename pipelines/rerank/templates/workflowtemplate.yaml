@@ -1,0 +1,97 @@
+# The gold-set gate (docs/specs/serving.md#the-gold-set-gate), run by the AI engineer:
+#   argo submit -n ai-team --from workflowtemplate/gate-rerank                       # F11: rerank-gpt twice, m3
+#   argo submit -n ai-team --from workflowtemplate/gate-rerank -p limit=3            # a short trial
+#   argo submit -n ai-team --from workflowtemplate/gate-rerank -p mode=gate -p route=rerank-vlm      # F12
+#   argo submit -n ai-team --from workflowtemplate/gate-rerank -p mode=gate -p prompt=rerank-v2-worse.txt   # F14
+#   argo submit -n ai-team --from workflowtemplate/gate-rerank -p mode=rebuild -p report=<run id>   # F13
+#   argo submit -n ai-team --from workflowtemplate/gate-rerank -p mode=document -p route=rerank-vlm -p manifest=renders/doc-01a15494/manifest.json   # F19
+# noise: two client steps ask the same route the same questions in parallel; gate: one client step asks the
+# candidate route, judged against the champion's recorded noise report (its answers and m3); rebuild: no call, the
+# report scored again from its stored answers. score writes the report to MLflow. The steps share one volume.
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: gate-rerank
+  namespace: ai-team
+  labels: {lab/git-commit: {{ .Values.gitCommit | quote }}}
+spec:
+  serviceAccountName: serving-steps      # the serving chart's: only what Argo's executor needs
+  entrypoint: main
+  podMetadata:
+    labels: {lab/git-commit: {{ .Values.gitCommit | quote }}}
+  securityContext: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000}
+  arguments:
+    parameters:
+      - {name: route, value: rerank-gpt}
+      - {name: prompt, value: rerank-v1.txt}
+      - {name: limit, value: "0"}          # 0: all 130 questions
+      - {name: mode, value: noise, enum: [noise, gate, rebuild, document]}
+      - {name: manifest, value: "renders/manifest.json"}   # a document's for mode document (F19)
+      - {name: champion, value: {{ .Values.gate.championReport }}}   # the champion's noise report (gate mode)
+      - {name: report, value: ""}          # the report to rebuild (rebuild mode)
+  volumes:
+    - {name: work, emptyDir: {sizeLimit: 2Gi}}
+    - {name: code, configMap: {name: rerank-code}}
+    - {name: prompts, configMap: {name: rerank-prompts}}
+  volumeClaimTemplates:
+    - metadata: {name: shared}
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: local-path
+        resources: {requests: {storage: 1Gi}}
+  volumeClaimGC: {strategy: OnWorkflowSuccess}   # a failed run keeps its answers to read
+  templates:
+    - name: main
+      dag:
+        tasks:
+          - {name: run-1, template: ask, arguments: {parameters: [{name: run, value: "1"}]}, when: "'{{`{{workflow.parameters.mode}}`}}' == 'noise'"}
+          - {name: run-2, template: ask, arguments: {parameters: [{name: run, value: "2"}]}, when: "'{{`{{workflow.parameters.mode}}`}}' == 'noise'"}
+          - {name: candidate, template: ask, arguments: {parameters: [{name: run, value: candidate}]}, when: "'{{`{{workflow.parameters.mode}}`}}' == 'gate' || '{{`{{workflow.parameters.mode}}`}}' == 'document'"}
+          - {name: score, template: score, depends: "run-1 && run-2 && candidate"}
+    - name: ask
+      inputs: {parameters: [{name: run}]}
+      activeDeadlineSeconds: {{ .Values.gate.deadlineSeconds }}
+      container:
+        image: {{ .Values.ultralyticsImage }}
+        command: [bash, -c]
+        args:
+          - |
+            set -euo pipefail
+            python -m pip install --quiet --disable-pip-version-check --no-deps --require-hashes --target /work/deps -r /code/requirements.txt
+            exec python /code/client.py "{{`{{workflow.parameters.route}}`}}" "/prompts/{{`{{workflow.parameters.prompt}}`}}" "{{`{{inputs.parameters.run}}`}}" "/shared/answers-{{`{{inputs.parameters.run}}`}}.jsonl"
+        env:
+{{ include "rerank.env" . | indent 10 }}
+          - {name: GATEWAY_URL, value: {{ .Values.gatewayUrl | quote }}}
+          - name: GATEWAY_KEY
+            valueFrom: {secretKeyRef: {name: {{ .Values.gatewayKeySecret }}, key: key}}
+          - {name: CONCURRENCY, value: {{ .Values.gate.concurrency | quote }}}
+          - {name: LIMIT, value: "{{`{{workflow.parameters.limit}}`}}"}
+          - {name: MANIFEST, value: "{{`{{workflow.parameters.manifest}}`}}"}
+          - {name: REPORT, value: "{{`{{workflow.name}}`}}"}
+        volumeMounts:
+{{ include "rerank.mounts" . | indent 10 }}
+        resources: {{ toJson .Values.resources.client }}
+    - name: score
+      activeDeadlineSeconds: 900
+      container:
+        image: {{ .Values.ultralyticsImage }}
+        command: [bash, -c]
+        args:
+          - |
+            set -euo pipefail
+            python -m pip install --quiet --disable-pip-version-check --no-deps --require-hashes --target /work/deps -r /code/requirements.txt
+            case "$MODE" in
+              noise)   exec python /code/gold_gate.py noise /shared/answers-1.jsonl /shared/answers-2.jsonl ;;
+              gate)    exec python /code/gold_gate.py gate "$CHAMPION" /shared/answers-candidate.jsonl ;;
+              rebuild) exec python /code/gold_gate.py rebuild "$REPORT" ;;
+              document) exec python /code/gold_gate.py document /shared/answers-candidate.jsonl ;;
+            esac
+        env:
+{{ include "rerank.env" . | indent 10 }}
+          - {name: MODE, value: "{{`{{workflow.parameters.mode}}`}}"}
+          - {name: CHAMPION, value: "{{`{{workflow.parameters.champion}}`}}"}
+          - {name: REPORT, value: "{{`{{workflow.parameters.report}}`}}"}
+          - {name: MANIFEST, value: "{{`{{workflow.parameters.manifest}}`}}"}
+        volumeMounts:
+{{ include "rerank.mounts" . | indent 10 }}
+        resources: {{ toJson .Values.resources.client }}

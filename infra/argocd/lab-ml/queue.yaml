@@ -1,6 +1,7 @@
-# One GPU job at a time for the lab (the box plan): one flavour, one ClusterQueue with a quota of 1 GPU, one
-# LocalQueue in ai-team (docs/specs/training-platform.md#decisions, row 4). Every resource a queued pod asks for
-# must be covered, so CPU and memory are counted too.
+# The lab's GPU queue: one flavour, one ClusterQueue whose count equals the box's cards (docs/specs/serving.md#decisions,
+# row 7; 2b's row 4 had 1 GPU): 2 GPUs, the reservation placeholder counted as a workload of the LocalQueue reserve, so while
+# it holds the reserved card one GPU is left, as on the node. LocalQueues: ai-team (training, the engine build), serve (Triton,
+# vLLM), reserve (the placeholder). Every resource a queued pod asks for must be covered, so CPU and memory are counted.
 apiVersion: kueue.x-k8s.io/v1beta2
 kind: ResourceFlavor
 metadata:
@@ -17,14 +18,30 @@ spec:
       flavors:
         - name: rtx-3060
           resources:
-            - {name: cpu, nominalQuota: "4"}
-            - {name: memory, nominalQuota: 8Gi}
-            - {name: nvidia.com/gpu, nominalQuota: 1}
+            - {name: cpu, nominalQuota: "7"}
+            - {name: memory, nominalQuota: 12Gi}
+            - {name: nvidia.com/gpu, nominalQuota: 2}
 ---
 apiVersion: kueue.x-k8s.io/v1beta2
 kind: LocalQueue
 metadata:
   name: ai-team
   namespace: ai-team
+spec:
+  clusterQueue: lab-gpu
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: LocalQueue
+metadata:
+  name: serve
+  namespace: lab-serve
+spec:
+  clusterQueue: lab-gpu
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: LocalQueue
+metadata:
+  name: reserve
+  namespace: gpu-reserve
 spec:
   clusterQueue: lab-gpu

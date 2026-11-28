@@ -1,0 +1,10 @@
+# k3s's database folder at its fixed path, its bytes on the NVMe (docs/specs/gpu-box-platform.md, row 1): a busy
+# spinning disk stalled SQLite's commits until k3s exited (2026-11-24). No [Install] section: k3s.service requires it.
+[Unit]
+Description=The lab's k3s database folder, bind-mounted from the NVMe
+
+[Mount]
+What=/var/lib/lab-k3s-db
+Where=/mnt/data/k3s/server/db
+Type=none
+Options=bind

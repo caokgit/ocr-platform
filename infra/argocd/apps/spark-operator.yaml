@@ -26,6 +26,8 @@ spec:
   destination:
     server: https://kubernetes.default.svc
     namespace: spark-operator
+  ignoreDifferences:   # a serving session's lab-up sets the operator's replicas (docs/specs/serving.md#decisions, row 19)
+    - {group: apps, kind: Deployment, jsonPointers: [/spec/replicas]}
   syncPolicy:
     automated:
       prune: true
@@ -33,6 +35,7 @@ spec:
     syncOptions:
       - CreateNamespace=true
       - ServerSideApply=true
+      - RespectIgnoreDifferences=true
     retry:
       limit: 10
       backoff: {duration: 15s, factor: 2, maxDuration: 3m}

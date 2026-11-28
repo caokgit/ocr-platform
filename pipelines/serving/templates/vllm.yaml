@@ -1,0 +1,156 @@
+# vLLM (docs/specs/serving.md#decisions, rows 6, 7, 16): one Deployment per measured row, each scaled to zero by
+# default and started by infra/scripts/serve.py, each a Kueue workload of the LocalQueue serve, so only one row holds
+# the lab's card at a time. Each row serves its own model name, which the gateway maps to its own name (rerank-vlm,
+# rerank-vlm-kv8): a call to a row that is not running gets a 404 and falls back to GPT, never another row's answer.
+# Two init containers: the free-VRAM check on the card the pod was given (exit 75 below the floor), then the checkpoint
+# from the bucket into the claim vlm-checkpoint with the read-only serving identity and checked by sha256, once per
+# revision; the claim is kept between starts, so a later start checks the files' sizes only (O12, 2026-11-25).
+{{- range $name, $row := .Values.vllm.rows }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: lab-serve
+  labels: {app: vllm, lab/row: {{ $name }}, kueue.x-k8s.io/queue-name: {{ $.Values.serveQueue }}, lab/git-commit: {{ $.Values.gitCommit | quote }}}
+spec:
+  replicas: 0                     # Argo CD ignores this field after creation (infra/argocd/apps/serving.yaml)
+  strategy: {type: Recreate}      # a surge pod would ask for a second GPU and wait
+  selector: {matchLabels: {app: vllm, lab/row: {{ $name }}}}
+  template:
+    metadata:
+      # no commit stamp, as Triton's: a sync must not restart a server (the stamp is on the Deployment above)
+      labels: {app: vllm, lab/row: {{ $name }}, kueue.x-k8s.io/queue-name: {{ $.Values.serveQueue }}}
+    spec:
+      runtimeClassName: nvidia
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # the image runs as root (no User in its config, read 2026-11-24); uid 1000 with every cache in /work
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000}
+      initContainers:
+        - name: card
+          image: {{ $.Values.vllmImage }}
+          command:
+            - bash
+            - -c
+            - |
+              set -euo pipefail
+              free=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1)
+              echo "card: $(nvidia-smi --query-gpu=name,uuid,memory.used,memory.total --format=csv,noheader | head -1); device $(ls /dev | grep -E '^nvidia[0-9]+$' | tr '\n' ' '); free ${free} MiB, floor ${FLOOR} MiB"
+              if [ "$free" -lt "$FLOOR" ]; then echo "card busy: not starting"; exit 75; fi
+          env:
+            - {name: FLOOR, value: {{ required "each vLLM row sets minFreeMiB" $row.minFreeMiB | quote }}}
+          resources: {{ toJson $.Values.resources.vllm }}
+        - name: fetch
+          image: {{ $.Values.vllmImage }}
+          command:
+            - bash
+            - -c
+            - |
+              set -euo pipefail
+              # the claim keeps the checkpoint between starts (O12): copied and checked once per revision, then
+              # only its files' sizes are checked, so a start reads 6 GB instead of writing and hashing them
+              cd /model
+              if [ "$(cat .lab-verified 2>/dev/null)" = "$PREFIX" ]; then
+                python3 -I -c 'import json, os, sys; m = json.load(open("lab-manifest.json")); bad = [f["path"] for f in m["files"] if os.path.getsize(f["path"]) != f["bytes"]]; sys.exit("sizes differ: {}".format(bad)) if bad else print("kept from {}: {} files, {:,} bytes, sizes equal the manifest".format(m["revision"][:8], len(m["files"]), m["bytes"]))'
+              else
+                find /model -mindepth 1 -delete
+                python3 -I /code/s3get.py "$PREFIX" /model | tail -3
+                sha256sum --check --quiet SHA256SUMS && echo "sha256: $(grep -c . SHA256SUMS) files equal SHA256SUMS ($(sha256sum SHA256SUMS | cut -c1-16))"
+                echo "$PREFIX" > .lab-verified
+              fi
+          env:
+            - {name: PREFIX, value: {{ $.Values.vllm.prefix | quote }}}
+            - {name: MAX_MBPS, value: {{ $.Values.vllm.fetchMaxMBps | quote }}}   # the claim is on the spinning disk
+            - {name: S3_ENDPOINT, value: {{ $.Values.s3Endpoint | quote }}}
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom: {secretKeyRef: {name: {{ required "vllmS3Secret" $.Values.vllmS3Secret }}, key: AWS_ACCESS_KEY_ID}}
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom: {secretKeyRef: {name: {{ required "vllmS3Secret" $.Values.vllmS3Secret }}, key: AWS_SECRET_ACCESS_KEY}}
+          volumeMounts:
+            - {name: model, mountPath: /model}
+            - {name: code, mountPath: /code}
+          resources: {{ toJson $.Values.resources.vllmFetch }}
+      containers:
+        - name: vllm
+          image: {{ $.Values.vllmImage }}
+          command: [vllm, serve, /model]
+          args:
+            - --served-model-name={{ $row.servedName }}
+            - --host=0.0.0.0
+            - --port=8000
+            - --gpu-memory-utilization={{ $.Values.vllm.gpuMemoryUtilization }}
+            - --max-model-len={{ $.Values.vllm.maxModelLen }}
+            - --max-num-seqs={{ $.Values.vllm.maxNumSeqs }}
+            - --limit-mm-per-prompt={{ $.Values.vllm.limitMmPerPrompt | toJson }}
+            - --override-generation-config={{ $.Values.vllm.overrideGenerationConfig | toJson }}
+            {{- range $row.extraArgs }}
+            - {{ . }}
+            {{- end }}
+          env:
+            - {name: HOME, value: /work}
+            - {name: XDG_CACHE_HOME, value: /work/.cache}
+            - {name: VLLM_CACHE_ROOT, value: /work/.cache/vllm}
+            - {name: TRITON_CACHE_DIR, value: /work/.cache/triton}
+            - {name: HF_HOME, value: /work/hf}
+            - {name: HF_HUB_OFFLINE, value: "1"}
+            - {name: TRANSFORMERS_OFFLINE, value: "1"}
+            - {name: VLLM_NO_USAGE_STATS, value: "1"}
+            - {name: DO_NOT_TRACK, value: "1"}
+          ports: [{name: http, containerPort: 8000}]
+          startupProbe:
+            httpGet: {path: /health, port: 8000}
+            periodSeconds: 10
+            failureThreshold: 120      # loading and compiling take minutes
+          readinessProbe:
+            httpGet: {path: /health, port: 8000}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /health, port: 8000}
+            periodSeconds: 30
+            failureThreshold: 4
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: model, mountPath: /model, readOnly: true}
+            - {name: work, mountPath: /work}
+            - {name: tmp, mountPath: /tmp}
+            - {name: shm, mountPath: /dev/shm}
+          resources: {{ toJson $.Values.resources.vllm }}
+      volumes:
+        - {name: model, persistentVolumeClaim: {claimName: vlm-checkpoint}}   # kept between starts (O12)
+        - {name: work, emptyDir: {sizeLimit: 4Gi}}
+        - {name: tmp, emptyDir: {sizeLimit: 2Gi}}
+        - {name: shm, emptyDir: {medium: Memory, sizeLimit: 512Mi}}
+        - {name: code, configMap: {name: triton-code}}
+---
+{{- end }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: vlm-checkpoint, namespace: lab-serve}
+spec:
+  accessModes: [ReadWriteOnce]       # one row runs at a time, on the one node
+  storageClassName: local-path
+  resources: {requests: {storage: 8Gi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: vllm, namespace: lab-serve}
+spec:
+  selector: {app: vllm}           # whichever row runs; each answers only to its own model name
+  ports:
+    - {name: http, port: 8000}
+---
+# Decision 16: vLLM takes calls from the gateway only, and reaches DNS and the bucket (its init download), nothing else.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: vllm, namespace: lab-serve}
+spec:
+  podSelector: {matchLabels: {app: vllm}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: litellm}}}]
+      ports: [{port: 8000, protocol: TCP}]
+  egress:
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}}]
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: lab-data}}}]
+      ports: [{port: 8333, protocol: TCP}]

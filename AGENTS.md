@@ -7,7 +7,8 @@ Code stops reading this file by default.
 
 The lab is the owner's **knowledge inventory**: an MLOps platform for a garment-spec OCR workload (see
 [docs/design.md](docs/design.md)). Every fact found along the way (machine probes, service facts, measurements,
-sources) is written down in the matching doc, never only in chat.
+sources) is written down in the matching doc, never only in chat. The lab ran from 2026-10-30 to 2026-11-28 and is closed:
+the GPU machine is back to its state before the lab ([the roadmap](README.md#the-roadmap)).
 
 Some pages these rules name stay in the private repo: the journal, the status page, the learn pages, the lab's
 machine facts and the publishing spec. They are named here without links; the [table at the end](#what-goes-where)

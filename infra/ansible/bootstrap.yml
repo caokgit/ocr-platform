@@ -61,6 +61,48 @@
       become: true
       notify: Reload systemd
 
+    # k3s's database on the NVMe (docs/specs/gpu-box-platform.md, row 1; O12, 2026-11-25). Runnable alone:
+    #   ansible-playbook infra/ansible/bootstrap.yml --tags db-nvme --check --diff
+    - name: Move k3s's database folder to the NVMe once, with k3s stopped (the old files kept as server/db-before-nvme)
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          db={{ k3s_data_dir }}/server/db; nv={{ k3s_db_dir }}
+          mkdir -p "$nv" "$db"; chmod 700 "$nv"
+          if [ -e "$nv/state.db" ]; then echo "already on the NVMe"; exit 0; fi
+          if systemctl is-active -q k3s; then echo "k3s runs: stop the lab first"; exit 1; fi
+          if findmnt -n "$db" >/dev/null; then echo "$db is a mount already"; exit 1; fi
+          if [ ! -e "$db/state.db" ]; then echo "no database yet: the mount comes first"; exit 0; fi
+          cp -a "$db/." "$nv/"
+          a=$(cd "$db" && sha256sum state.db* | sha256sum); b=$(cd "$nv" && sha256sum state.db* | sha256sum)
+          [ "$a" = "$b" ] || { echo "the copy differs"; rm -rf "${nv:?}"/*; exit 1; }
+          mkdir -p {{ k3s_data_dir }}/server/db-before-nvme && mv "$db"/* {{ k3s_data_dir }}/server/db-before-nvme/
+          echo "moved: $(du -sh "$nv" | cut -f1) on the NVMe, the files' sha256 equal; the old ones in server/db-before-nvme"
+        executable: /bin/bash          # pipefail; /bin/sh is dash
+      register: db_move
+      changed_when: "'moved' in db_move.stdout"
+      become: true
+      tags: [db-nvme]
+
+    - name: Show the move
+      ansible.builtin.debug:
+        msg: "{{ db_move.stdout_lines | default(['check mode: not run']) }}"
+      tags: [db-nvme]
+
+    - name: The bind mount of k3s's database folder, and k3s's need for it
+      ansible.builtin.copy:
+        src: "{{ item.src }}"
+        dest: "{{ item.dest }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - {src: files/mnt-data-k3s-server-db.mount, dest: /etc/systemd/system/mnt-data-k3s-server-db.mount}
+        - {src: files/k3s-db-mount.conf, dest: /etc/systemd/system/k3s.service.d/db-mount.conf}
+      become: true
+      notify: Reload systemd
+      tags: [db-nvme]
+
     - name: k3s's settings
       ansible.builtin.copy:
         src: files/k3s-config.yaml

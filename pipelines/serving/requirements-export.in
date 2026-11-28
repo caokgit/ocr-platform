@@ -1,0 +1,4 @@
+# What the export step adds to the Ultralytics image: ModelOpt for FP16 AutoCast and INT8 Q/DQ (rows 2 and 17).
+# Compiled with hashes into requirements-export.txt; installed --no-deps over the image's torch.
+-r requirements.in
+nvidia-modelopt[onnx]==0.48.0

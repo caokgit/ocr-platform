@@ -1,4 +1,5 @@
-# The AI team's namespace with its budget, and MLflow's (docs/specs/training-platform.md#box-budget).
+# The AI team's namespace with its budget, MLflow's (docs/specs/training-platform.md#box-budget), the servers'
+# (docs/specs/serving.md#box-budget) and the reservation placeholder's, which lab-up also creates if missing.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -39,3 +40,33 @@ spec:
     - type: Container
       default: {memory: 256Mi}
       defaultRequest: {memory: 64Mi}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: lab-serve
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: budget
+  namespace: lab-serve
+spec:
+  hard:
+    limits.memory: 14Gi          # Triton 3 GiB, vLLM 8 GiB, the gateway 1.5 GiB, and room for a Recreate
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: defaults
+  namespace: lab-serve
+spec:
+  limits:
+    - type: Container
+      default: {memory: 256Mi}
+      defaultRequest: {memory: 64Mi}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: gpu-reserve

@@ -1,0 +1,33 @@
+# F0 (c) of docs/specs/serving.md#acceptance: does the Triton 26.10 image (CUDA 13.4.3) start on the box's driver
+# (610.43.02, CUDA 13.3), and which TensorRT does it carry? One GPU (GPU 1: lab-up's placeholder holds GPU 0), an
+# empty model repository, the server up for 30 s, then its metadata and the versions printed. Delete it after
+# reading its log. Nothing is served; no model, no Secret, no egress needed beyond the image pull.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: triton-probe
+  namespace: default
+spec:
+  restartPolicy: Never
+  runtimeClassName: nvidia
+  containers:
+    - name: triton
+      image: nvcr.io/nvidia/tritonserver:26.10-py3
+      command: ["bash", "-c"]
+      args:
+        - |
+          env | grep -E '^(TRT_VERSION|CUDA_VERSION|NVIDIA_TRITON_SERVER_VERSION|TRITON_SERVER_VERSION|NVIDIA_DRIVER_CAPABILITIES)=' | sort
+          ls /usr/lib/x86_64-linux-gnu | grep -E '^libnvinfer\.so\.[0-9]+\.[0-9]' | head -3
+          nvidia-smi --query-gpu=index,uuid,driver_version,memory.used --format=csv,noheader
+          mkdir -p /tmp/empty-repo
+          tritonserver --model-repository=/tmp/empty-repo --strict-readiness=false --log-verbose=0 > /tmp/triton.log 2>&1 &
+          sleep 30
+          echo "--- server metadata"; curl -s localhost:8000/v2; echo
+          echo "--- ready: $(curl -s -o /dev/null -w '%{http_code}' localhost:8000/v2/health/ready)"
+          echo "--- log (CUDA and backend lines)"; grep -i -E 'cuda|driver|backend|error|compute capability|started' /tmp/triton.log | head -25
+          kill %1
+      resources:
+        limits:
+          nvidia.com/gpu: 1
+          memory: 4Gi
+          cpu: "2"
